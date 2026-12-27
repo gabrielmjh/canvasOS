@@ -952,7 +952,7 @@ class ControlCenter(private val home: HomeActivity, private val host: FrameLayou
         if (isOpen) { if (edit && !editing) startEdit(first); return }
         isOpen = true
         editing = edit
-        home.pauseShelfRotation()
+        home.holdShelf()
         panel.animate().cancel()
         scrim.animate().cancel()
         refresh()
@@ -1035,7 +1035,6 @@ class ControlCenter(private val home: HomeActivity, private val host: FrameLayou
                 panel.visibility = View.INVISIBLE
             }.start()
         home.restoreGridFocus()
-        home.resumeShelfRotation()
     }
 
     fun destroy() {

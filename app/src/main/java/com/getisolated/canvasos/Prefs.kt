@@ -280,6 +280,49 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("weather", true)
         set(v) = sp.edit().putBoolean("weather", v).apply()
 
+    /** Local addition: the iPhone's own Apple TV Remote drives this TV ([AppleRemote]). */
+    var appleRemote: Boolean
+        get() = sp.getBoolean("apple_remote", true)
+        set(v) = sp.edit().putBoolean("apple_remote", v).apply()
+
+    /** Local addition: the name the iPhone's remote lists this TV under. */
+    var appleRemoteName: String
+        get() = sp.getString("apple_remote_name", null)?.takeIf { it.isNotBlank() } ?: "Fire TV"
+        set(v) = sp.edit().putString("apple_remote_name", v.trim().take(40)).apply()
+
+    /**
+     * Local addition: how far a finger travels on the Apple TV Remote's touch pad for each move of
+     * the focus, as a share of the pad (0.08 to 0.5). Larger is calmer.
+     */
+    var appleRemoteSwipe: Float
+        get() = sp.getFloat("apple_remote_swipe", 0.2f).coerceIn(0.08f, 0.5f)
+        set(v) = sp.edit().putFloat("apple_remote_swipe", v.coerceIn(0.08f, 0.5f)).apply()
+
+    /** Local addition: minutes of an idle home screen before the launcher opens its own screensaver; 0 leaves it to the TV's. */
+    var saverIdleMin: Int
+        get() = sp.getInt("saver_idle_min", 0).coerceIn(0, 120)
+        set(v) = sp.edit().putInt("saver_idle_min", v.coerceIn(0, 120)).apply()
+
+    /** Local addition: the Apple TV Remote's volume buttons drive a network receiver ([Receiver]). */
+    var receiverVolume: Boolean
+        get() = sp.getBoolean("receiver_volume", false)
+        set(v) = sp.edit().putBoolean("receiver_volume", v).apply()
+
+    /** Local addition: the receiver's address, found by itself ([Receiver.discover]); empty to look again. */
+    var receiverHost: String
+        get() = sp.getString("receiver_host", "") ?: ""
+        set(v) = sp.edit().putString("receiver_host", v).apply()
+
+    /** Local addition: the secret [KeyHelper] asks of whoever connects to it. Never shown or logged. */
+    var remoteKeyToken: String
+        get() = sp.getString("remote_key_token", "") ?: ""
+        set(v) = sp.edit().putString("remote_key_token", v).apply()
+
+    /** Local addition: the weather as a card on the home screen, top left ([WeatherCard]), with [weather]. */
+    var weatherCard: Boolean
+        get() = sp.getBoolean("weather_card", true)
+        set(v) = sp.edit().putBoolean("weather_card", v).apply()
+
     /** Where the weather is for; null until chosen (phone page, CONFIG) or guessed from the public address. */
     var weatherLat: Double?
         get() = sp.getString("weather_lat", null)?.toDoubleOrNull()
@@ -320,6 +363,36 @@ class Prefs(ctx: Context) {
     var homePlayer: Boolean
         get() = sp.getBoolean("home_player", true)
         set(v) = sp.edit().putBoolean("home_player", v).apply()
+
+    /** Local addition: navigation sounds on canvasOS's own screens ([UiSounds]). */
+    /** Local addition: the looping film behind Home ([LiveBackground]); plays only if a film was copied to the TV. */
+    var liveWall: Boolean
+        get() = sp.getBoolean("live_wall", true)
+        set(v) = sp.edit().putBoolean("live_wall", v).apply()
+
+    /** Local addition: how fast the films behind Home play, 0.4 to 1 of their own speed ([LiveBackground.speed]). */
+    var liveSpeed: Float
+        get() = sp.getFloat("live_speed", 0.75f).coerceIn(0.4f, 1f)
+        set(v) = sp.edit().putFloat("live_speed", v.coerceIn(0.4f, 1f)).apply()
+
+    /** Local addition: the tint of the name pill's glass, ARGB ([Frost.tint]); its alpha is how much of the glass is the tint. */
+    var frostTint: Int
+        get() = sp.getInt("frost_tint", Frost.TINT)
+        set(v) = sp.edit().putInt("frost_tint", v).apply()
+
+    /** Local addition: how many times a second the dock's glass is baked again over a film ([LiveSlab]), 2 to 30. */
+    var glassFps: Int
+        get() = sp.getInt("glass_fps", 24).coerceIn(2, 30)
+        set(v) = sp.edit().putInt("glass_fps", v.coerceIn(2, 30)).apply()
+
+    /** Local addition: film grain over the wallpaper ([GrainView]). */
+    var grain: Boolean
+        get() = sp.getBoolean("grain", true)
+        set(v) = sp.edit().putBoolean("grain", v).apply()
+
+    var uiSounds: Boolean
+        get() = sp.getBoolean("ui_sounds", true)
+        set(v) = sp.edit().putBoolean("ui_sounds", v).apply()
 
     /**
      * Paroles: the button beside the home screen's player and the lyrics it shows ([LyricsView]),
@@ -536,6 +609,8 @@ class Prefs(ctx: Context) {
         val SHELF_MODES = listOf(SHELF_ALL, SHELF_TV, SHELF_OFF)
         const val SAVER_PHOTOS = "photos"
         const val SAVER_AERIAL = "aerial"
+        /** Local addition: the owner's own clips (the app's "saver" folder). */
+        const val SAVER_CLIPS = "clips"
 
         const val AUTO = "auto"
         const val CLOCK_CORNER = "corner"

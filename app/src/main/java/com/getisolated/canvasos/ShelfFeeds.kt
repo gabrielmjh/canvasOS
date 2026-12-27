@@ -7,7 +7,7 @@ import java.util.Locale
 
 /**
  * The Top Shelf's parsing, free of Android calls so it runs in unit tests: TvProvider's Watch Next
- * rows and TMDB answers turned into [Shelf.Item]s, and the table of streaming
+ * rows (and preview channels) and TMDB answers turned into [Shelf.Item]s, and the table of streaming
  * apps TMDB can fill. [Shelf] does the reading and the downloading.
  */
 object ShelfFeeds {
@@ -100,7 +100,7 @@ object ShelfFeeds {
     // ------------------------------------------------------------- TvProvider
 
     /**
-     * One Watch Next program, as TvProvider holds it (TvContract column names in the comments). Ratios are TvContract's ASPECT_RATIO_* constants, -1 when the app left them out.
+     * One Watch Next or preview program, as TvProvider holds it (TvContract column names in the comments). Ratios are TvContract's ASPECT_RATIO_* constants, -1 when the app left them out.
      */
     data class TvRow(
         val title: String?,                 // title
@@ -119,7 +119,13 @@ object ShelfFeeds {
         val releaseDate: String? = null,    // release_date ("2024" or "2024-03-01")
         val engagedAt: Long = 0,            // last_engagement_time_utc_millis (Watch Next)
         val watchNextType: Int = -1,        // watch_next_type (Watch Next)
+        val id: Long = 0,                   // _id (preview programs)
+        val channelId: Long = -1,           // channel_id (preview programs)
+        val weight: Long = Long.MIN_VALUE,  // weight (preview programs); most apps leave it out
     )
+
+    /** A channel an app published: TvProvider's `_id` and `display_name`. */
+    data class TvChannel(val id: Long, val name: String?)
 
     // TvContract.PreviewPrograms.ASPECT_RATIO_16_9, _3_2 and _4_3: wide enough to fill the screen.
     private val WIDE = setOf(0, 1, 2)
@@ -138,39 +144,69 @@ object ShelfFeeds {
         if (rows.isNotEmpty() && rows.filter { it.browsable }.all { it.watchNextType == WATCHLIST }) "My List"
         else "Continue Watching"
 
+    // "Continue Watching", "Continuar assistindo", "Reprendre", "History", "Recently Played", "On Deck"…
+    private val RESUME = Regex("continu|resum|repren|seguir|weiter|hist[oó]r|recent|récen|on deck|up next", RegexOption.IGNORE_CASE)
+
+    /**
+     * For an app without Watch Next rows, one of its preview channels: the one named after what
+     * was being watched, else its first one with anything to show. The channel's name and its
+     * programs, the heaviest first, then in the order the app published them: Stremio, which sets
+     * no weight, rewrites its "Continue Watching" on every sync, the most recent first.
+     */
+    fun preview(channels: List<TvChannel>, rows: List<TvRow>, limit: Int = 12): Pair<String, List<Shelf.Item>>? {
+        val programs = rows.filter { it.browsable }.groupBy { it.channelId }
+        return channels.sortedBy { it.id }
+            .sortedByDescending { RESUME.containsMatchIn(it.name.orEmpty()) }
+            .firstNotNullOfOrNull { ch ->
+                programs[ch.id].orEmpty()
+                    .sortedWith(compareByDescending<TvRow> { it.weight }.thenBy { it.id })
+                    // watchNext: "23 min left" when the app says how far the user got.
+                    .mapNotNull { item(it, watchNext = true) }
+                    .distinctBy { it.title + '\n' + it.meta }
+                    .take(limit)
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { ch.name?.trim().orEmpty() to it }
+            }
+    }
+
     /** A row as a shelf item, or null without a title or a picture. */
     fun item(r: TvRow, watchNext: Boolean): Shelf.Item? {
         val title = r.title?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val image = art(r) ?: return null
-        return Shelf.Item(title, meta(r, watchNext, title), image)
+        val (image, ratio) = picture(r) ?: return null
+        val progress = if (r.positionMs > 0 && r.durationMs > 0) (r.positionMs.toFloat() / r.durationMs).coerceAtMost(1f) else -1f
+        // ASPECT_RATIO_1_1; _2_3 and _MOVIE_POSTER. An app that does not say most often sends a still.
+        val shape = when (ratio) { 3 -> Shelf.SQUARE; 4, 5 -> Shelf.TALL; else -> Shelf.WIDE }
+        return Shelf.Item(title, meta(r, watchNext, title), image, progress, shape)
     }
 
-    /**
-     * The picture: wide art first, whichever of the two the app marked wide; then whatever there
-     * is ([Shelf.image] sets a portrait poster into a wide frame).
-     */
-    fun art(r: TvRow): String? {
+    /** The picture: wide art first, whichever of the two the app marked wide; then whatever there is. */
+    fun art(r: TvRow): String? = picture(r)?.first
+
+    /** [art] with its aspect ratio (TvContract's ASPECT_RATIO_* constants, -1 unknown). */
+    private fun picture(r: TvRow): Pair<String, Int>? {
         val poster = r.poster?.trim()?.takeIf { it.isNotEmpty() }
         val thumb = r.thumbnail?.trim()?.takeIf { it.isNotEmpty() }
         return when {
-            poster != null && r.posterRatio in WIDE -> poster
-            thumb != null && r.thumbnailRatio in WIDE -> thumb
-            else -> poster ?: thumb
+            poster != null && r.posterRatio in WIDE -> poster to r.posterRatio
+            thumb != null && r.thumbnailRatio in WIDE -> thumb to r.thumbnailRatio
+            poster != null -> poster to r.posterRatio
+            thumb != null -> thumb to r.thumbnailRatio
+            else -> null
         }
     }
 
     /**
-     * "Saison 2 · Épisode 5 · Le titre · Il reste 23 min" for something under way; the app's own
-     * description otherwise; and failing that what it is ("Film · 2024 · 1 h 52").
+     * The line under a card's title, the shortest things first (a card is narrow): "S2 E5 · 23 min
+     * left · The Title" for something under way; the app's own description otherwise; and failing
+     * that what it is ("Movie · 2024 · 1 h 52").
      */
     fun meta(r: TvRow, watchNext: Boolean, title: String = r.title.orEmpty()): String {
         val parts = ArrayList<String>()
         val season = r.season?.trim()?.takeIf { it.isNotEmpty() }
         val episode = r.episode?.trim()?.takeIf { it.isNotEmpty() }
-        season?.let { parts += "Season $it" }
-        episode?.let { parts += "Episode $it" }
-        r.episodeTitle?.trim()?.takeIf { it.isNotEmpty() && it != title }?.let { parts += it }
+        listOfNotNull(season?.let { "S$it" }, episode?.let { "E$it" }).takeIf { it.isNotEmpty() }?.let { parts += it.joinToString(" ") }
         if (watchNext) remaining(r.positionMs, r.durationMs)?.let { parts += it }
+        r.episodeTitle?.trim()?.takeIf { it.isNotEmpty() && it != title }?.let { parts += it }
         if (parts.isEmpty()) oneLine(r.description)?.let { return it }
         if (parts.isEmpty()) {
             typeLabel(r.type)?.let { parts += it }

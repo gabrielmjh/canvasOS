@@ -186,6 +186,12 @@ class AppRepo(private val ctx: Context) {
     fun launchIntent(app: AppEntry): Intent? {
         if (app.component.packageName == ctx.packageName)
             return Intent(Intent.ACTION_MAIN).setComponent(app.component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Local addition: a built-in home screen shown as a tile (Fire TV's own) is opened as a home, by
+        // its HOME category. A Home-button redirector running beside canvasOS tells a deliberate visit
+        // by that category in the system's start line; opened as a plain app it is bounced straight back.
+        if (isLauncher(app.pkg))
+            return Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setComponent(app.component)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val i = if (app.leanback) pm.getLeanbackLaunchIntentForPackage(app.pkg) else null
         return (i ?: pm.getLaunchIntentForPackage(app.pkg) ?: Intent(Intent.ACTION_MAIN).setComponent(app.component))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
@@ -199,7 +205,7 @@ class AppRepo(private val ctx: Context) {
      * calls it for every tile it binds.
      */
     fun tileKey(pkg: String, st: Map<String, Long> = stamps): String = when {
-        pkg == ctx.packageName -> pkg + "@" + (SettingsActivity.iconSource(ctx)?.key ?: "gear")
+        pkg == ctx.packageName -> pkg + "@" + (st[pkg] ?: SettingsActivity.iconSource(ctx)?.key ?: "gear")
         else -> st[pkg]?.let { "$pkg@$it" } ?: pkg
     }
 
@@ -229,11 +235,12 @@ class AppRepo(private val ctx: Context) {
             }
             return bmp
         }
-        val own = if (app.component.className == SettingsActivity::class.java.name)
-            SettingsActivity.iconSource(ctx)?.let { SettingsActivity.decodeIcon(it, TILE_W) }?.let { BitmapDrawable(ctx.resources, it) }
-        else if (app.pkg in st)
-            customTileFile(ctx, app.pkg)?.let { SettingsActivity.decodeIcon(it, TILE_W) }?.let { BitmapDrawable(ctx.resources, it) }
-        else null
+        // A picture of the user's first, for canvasOS's own two tiles as well (settings.jpg, wallpapers.jpg); without one, the built-in art.
+        val own = (if (app.pkg in st) customTileFile(ctx, app.pkg)?.let { SettingsActivity.decodeIcon(it, TILE_W) } else null)
+            ?.let { BitmapDrawable(ctx.resources, it) }
+            ?: if (app.component.className == SettingsActivity::class.java.name)
+                SettingsActivity.iconSource(ctx)?.let { SettingsActivity.decodeIcon(it, TILE_W) }?.let { BitmapDrawable(ctx.resources, it) }
+            else null
         val banner = own ?: try {
             pm.getActivityInfo(app.component, 0).loadBanner(pm)
                 ?: pm.getApplicationInfo(app.pkg, 0).loadBanner(pm)
@@ -378,6 +385,16 @@ class AppRepo(private val ctx: Context) {
 
         /** Folder of the user's tile pictures, `<package>.jpg`, in app storage and in Android/data/…/files. */
         const val TILES_DIR = "tiles"
+        /**
+         * Local addition: canvasOS's own two tiles take a picture from the same folder, under plain
+         * names instead of a package's: `settings.jpg` (Home Settings) and `wallpapers.jpg` (Wallpapers).
+         * File name to what follows the package name in the tile's grid key.
+         */
+        private val OWN_TILES = mapOf("settings" to "", "wallpapers" to ":WallpaperActivity")
+
+        /** The file name (without .jpg) of [pkg]'s picture, null for keys that have none (TV inputs, folders); [ownPkg] is canvasOS's package. */
+        private fun tileName(ownPkg: String?, pkg: String): String? =
+            OWN_TILES.entries.firstOrNull { ownPkg != null && ownPkg + it.value == pkg }?.key ?: pkg.takeIf { PACKAGE.matches(it) }
         /** A tile picture is kept at twice the tile's size, so it stays sharp if tiles grow. */
         private const val CUSTOM_W = 800
         private const val CUSTOM_H = 450
@@ -397,19 +414,21 @@ class AppRepo(private val ctx: Context) {
         /**
          * Where a picture of the user's for [pkg] can be, in the order it is looked for: app storage
          * (uploaded from the phone page) first, then [externalDir] (Android/data/…/files, pushed over
-         * adb), like the boot video. None for keys that are not a package name (canvasOS's own screens,
-         * TV inputs): nothing outside the folder can be named.
+         * adb), like the boot video. None for keys that name no file ([tileName]: TV inputs, folders):
+         * nothing outside the folder can be named.
          */
-        fun customTilePaths(filesDir: File, externalDir: File?, pkg: String): List<File> =
-            if (!PACKAGE.matches(pkg)) emptyList()
-            else listOfNotNull(filesDir, externalDir).map { File(File(it, TILES_DIR), "$pkg.jpg") }
+        fun customTilePaths(filesDir: File, externalDir: File?, pkg: String, ownPkg: String? = null): List<File> {
+            val name = tileName(ownPkg, pkg) ?: return emptyList()
+            return listOfNotNull(filesDir, externalDir).map { File(File(it, TILES_DIR), "$name.jpg") }
+        }
 
-        /** Whether [pkg] can have a picture of the user's; the settings tile has its own icon (Prefs.settingsIcon). */
-        fun canHaveCustomTile(ctx: Context, pkg: String) = pkg != ctx.packageName && PACKAGE.matches(pkg)
+        private fun customTilePaths(ctx: Context, pkg: String) = customTilePaths(ctx.filesDir, ctx.getExternalFilesDir(null), pkg, ctx.packageName)
+
+        /** Whether [pkg] can have a picture of the user's; canvasOS's own tiles too ([OWN_TILES]), over their built-in art. */
+        fun canHaveCustomTile(ctx: Context, pkg: String) = tileName(ctx.packageName, pkg) != null
 
         fun customTileFile(ctx: Context, pkg: String): File? =
-            if (pkg == ctx.packageName) null
-            else customTilePaths(ctx.filesDir, ctx.getExternalFilesDir(null), pkg).firstOrNull { it.isFile && it.length() > 0 }
+            customTilePaths(ctx, pkg).firstOrNull { it.isFile && it.length() > 0 }
 
         /** The version of [pkg]'s picture as last scanned, 0 for none; compare with [AppEntry.tileStamp]. */
         fun tileStamp(pkg: String): Long = stamps[pkg] ?: 0L
@@ -424,8 +443,10 @@ class AppRepo(private val ctx: Context) {
             // Android/data first, so a picture in app storage wins, as in customTileFile.
             for (dir in listOfNotNull(ctx.getExternalFilesDir(null), ctx.filesDir)) {
                 File(dir, TILES_DIR).listFiles()?.forEach { f ->
-                    val pkg = f.name.removeSuffix(".jpg")
-                    if (f.name.endsWith(".jpg") && canHaveCustomTile(ctx, pkg) && f.isFile && f.length() > 0)
+                    val name = f.name.removeSuffix(".jpg")
+                    val pkg = OWN_TILES[name]?.let { ctx.packageName + it } ?: name
+                    // Only under the name it is looked for by: settings.jpg, not <canvasOS's package>.jpg.
+                    if (f.name.endsWith(".jpg") && tileName(ctx.packageName, pkg) == name && f.isFile && f.length() > 0)
                         found[pkg] = f.lastModified() * 31 + f.length()
                 }
             }
@@ -457,12 +478,13 @@ class AppRepo(private val ctx: Context) {
             }
             src.recycle()
             val dir = File(ctx.filesDir, TILES_DIR).apply { mkdirs() }
-            val tmp = File(dir, "$pkg.jpg.part")
+            val name = tileName(ctx.packageName, pkg)
+            val tmp = File(dir, "$name.jpg.part")
             tmp.outputStream().use { out.compress(Bitmap.CompressFormat.JPEG, 90, it) }
             out.recycle()
             // One pushed over adb would otherwise come back once this one is removed.
-            customTilePaths(ctx.filesDir, ctx.getExternalFilesDir(null), pkg).forEach { it.delete() }
-            val ok = tmp.renameTo(File(dir, "$pkg.jpg"))
+            customTilePaths(ctx, pkg).forEach { it.delete() }
+            val ok = tmp.renameTo(File(dir, "$name.jpg"))
             scanCustomTiles(ctx)
             return ok
         }
@@ -470,7 +492,7 @@ class AppRepo(private val ctx: Context) {
         /** Gives [pkg] back the tile drawn from its banner or icon; false when it had no picture of the user's. Blocking. */
         fun clearCustomTile(ctx: Context, pkg: String): Boolean {
             var any = false
-            customTilePaths(ctx.filesDir, ctx.getExternalFilesDir(null), pkg).forEach { if (it.delete()) any = true }
+            customTilePaths(ctx, pkg).forEach { if (it.delete()) any = true }
             scanCustomTiles(ctx)
             return any
         }

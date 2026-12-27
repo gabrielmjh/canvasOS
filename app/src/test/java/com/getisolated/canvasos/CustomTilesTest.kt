@@ -39,6 +39,15 @@ class CustomTilesTest {
         assertEquals(listOf(File(files, "tiles/org.xbmc.kodi.jpg")), AppRepo.customTilePaths(files, null, "org.xbmc.kodi"))
     }
 
+    @Test fun ownTilesHavePlainFileNames() {
+        val files = File("/f")
+        val own = "com.getisolated.canvasos"
+        assertEquals(listOf(File(files, "tiles/settings.jpg")), AppRepo.customTilePaths(files, null, own, own))
+        assertEquals(listOf(File(files, "tiles/wallpapers.jpg")), AppRepo.customTilePaths(files, null, "$own:WallpaperActivity", own))
+        assertEquals(listOf(File(files, "tiles/com.netflix.ninja.jpg")), AppRepo.customTilePaths(files, null, "com.netflix.ninja", own))
+        assertTrue(AppRepo.customTilePaths(files, null, "$own:Other", own).isEmpty())
+    }
+
     @Test fun onlyPackageNamesMapToAFile() {
         val files = File("/f")
         for (key in listOf(

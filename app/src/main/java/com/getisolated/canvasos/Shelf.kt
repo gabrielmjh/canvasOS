@@ -5,12 +5,6 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.Rect
-import android.graphics.RectF
 import android.media.tv.TvContract
 import android.net.Uri
 import android.util.Log
@@ -26,11 +20,14 @@ import java.net.URL
  * something:
  * 1. its Android TV Watch Next programs ("Continuer à regarder", [Prefs.watchNext]), which Netflix,
  *    YouTube, Prime Video and most Western apps publish to TvProvider for the Android TV home;
- * 2. TMDB's popular titles on that streaming service in France, with the user's own TMDB key
+ * 2. (local addition) without any, a preview channel the app published to TvProvider, its "Continue
+ *    Watching" or "History" one first ([ShelfFeeds.preview]): on Fire OS no Android TV home asks
+ *    apps for Watch Next, and Stremio, for one, keeps what was being watched in a channel there;
+ * 3. TMDB's popular titles on that streaming service in France, with the user's own TMDB key
  *    ([ShelfFeeds.SERVICES]);
- * 3. for two Chinese apps, the service's public web API: B站 popular videos, 斗鱼 live rooms.
- * Apps' preview channels (their recommendation rows) are not read: the owner chose to keep the
- * shelf to what the user was watching, and to the trending titles they asked for with a TMDB key.
+ * 4. for two Chinese apps, the service's public web API: B站 popular videos, 斗鱼 live rooms.
+ * An app that publishes neither to TvProvider (Plex, SmartTube and YouTube on Fire OS) has no
+ * shelf: [probe] lists what each app published.
  *
  * TvProvider shows one app's programs to another only if the reader holds READ_TV_LISTINGS (a
  * runtime permission TvProvider defines; granted over adb, AGENTS.md step 4) or the system's
@@ -39,10 +36,18 @@ import java.net.URL
  * `package` URI parameter.
  */
 object Shelf {
-    data class Item(val title: String, val meta: String, val image: String)
+    /**
+     * One card of the shelf: [progress] is how far the user got, 0 to 1, or -1 when the source does
+     * not say; [shape] is the picture's ([WIDE], [SQUARE] or [TALL]), which sets the row's cards.
+     */
+    data class Item(val title: String, val meta: String, val image: String, val progress: Float = -1f, val shape: Int = WIDE)
 
-    /** What the shelf shows for one app, and where it comes from ("Netflix · Continuer à regarder"). */
+    /** What the shelf shows for one app, under the heading [source] ("Continue Watching"). */
     data class Content(val source: String, val items: List<Item>)
+
+    const val WIDE = 0      // 16:9 stills
+    const val SQUARE = 1    // album covers
+    const val TALL = 2      // 2:3 posters
 
     /** Not in the SDK's Manifest.permission: TvProvider declares it ("dangerous"). */
     const val READ_TV_LISTINGS = "android.permission.READ_TV_LISTINGS"
@@ -55,9 +60,8 @@ object Shelf {
     private const val SHORT_TTL = 2 * 60_000L
     /** TMDB lists on disk: popularity moves slowly, and every list costs two calls on the user's key. */
     private const val TMDB_TTL = 24 * 3600_000L
-    /** Art smaller than this would show as a blur once stretched over the whole screen. */
-    private const val MIN_WIDE = 480
-    private const val MIN_TALL = 360
+    /** Art smaller than this would show as a blur even on a card. */
+    private const val MIN_SIDE = 96
     private const val MAX_IMAGE = 12L * 1024 * 1024
 
     private class Web(val name: String, val fetch: () -> List<Item>)
@@ -163,8 +167,18 @@ object Shelf {
         if (!canReadTv(ctx)) return null
         return try {
             val next = rows(ctx, TvContract.WatchNextPrograms.CONTENT_URI, pkg, WATCH_NEXT_COLUMNS) ?: return null
+            val label = appLabel(ctx, pkg)
             ShelfFeeds.watchNext(next).takeIf { it.isNotEmpty() }?.let {
-                Content("${appLabel(ctx, pkg)} · ${ShelfFeeds.watchNextLabel(next)}", it)
+                return Content(ShelfFeeds.watchNextLabel(next), it)
+            }
+            val channels = channels(ctx, pkg)
+            val programs = if (channels.isEmpty()) emptyList() else rows(ctx, TvContract.PreviewPrograms.CONTENT_URI, pkg, PREVIEW_COLUMNS).orEmpty()
+            // Why a shelf is empty, for `logcat -s Shelf`: most often the app published nothing.
+            Log.i(TAG, "$pkg: ${next.size} Watch Next rows, ${channels.size} channels, ${programs.size} preview programs")
+            ShelfFeeds.preview(channels, programs)?.let { (name, items) ->
+                Log.i(TAG, "$pkg: “$name”, ${items.size} items")
+                // The heading is the channel's own name ("Continue Watching"; Spotify's only one is "Spotify").
+                Content(name.ifEmpty { label }, items)
             }
         } catch (e: SecurityException) {
             tvMissing = true
@@ -214,6 +228,20 @@ object Shelf {
         TvContract.WatchNextPrograms.COLUMN_WATCH_NEXT_TYPE,
     )
 
+    private val PREVIEW_COLUMNS = PROGRAM_COLUMNS + arrayOf(
+        TvContract.PreviewPrograms._ID,
+        TvContract.PreviewPrograms.COLUMN_CHANNEL_ID,
+        TvContract.PreviewPrograms.COLUMN_WEIGHT,
+    )
+
+    /** The channels [pkg] published; the live TV ones among them have no preview programs. */
+    private fun channels(ctx: Context, pkg: String): List<ShelfFeeds.TvChannel> =
+        query(ctx, TvContract.Channels.CONTENT_URI, pkg, arrayOf(TvContract.Channels._ID, TvContract.Channels.COLUMN_DISPLAY_NAME))?.use { c ->
+            val out = ArrayList<ShelfFeeds.TvChannel>()
+            while (c.moveToNext() && out.size < 100) out += ShelfFeeds.TvChannel(c.long(TvContract.Channels._ID, -1), c.str(TvContract.Channels.COLUMN_DISPLAY_NAME))
+            out
+        }.orEmpty()
+
     private fun rows(ctx: Context, base: Uri, pkg: String, columns: Array<String>): List<ShelfFeeds.TvRow>? =
         query(ctx, base, pkg, columns)?.use { c ->
             val out = ArrayList<ShelfFeeds.TvRow>()
@@ -235,6 +263,9 @@ object Shelf {
                 releaseDate = c.str(TvContract.PreviewPrograms.COLUMN_RELEASE_DATE),
                 engagedAt = c.long(TvContract.WatchNextPrograms.COLUMN_LAST_ENGAGEMENT_TIME_UTC_MILLIS, 0),
                 watchNextType = c.long(TvContract.WatchNextPrograms.COLUMN_WATCH_NEXT_TYPE, -1).toInt(),
+                id = c.long(TvContract.PreviewPrograms._ID, 0),
+                channelId = c.long(TvContract.PreviewPrograms.COLUMN_CHANNEL_ID, -1),
+                weight = c.long(TvContract.PreviewPrograms.COLUMN_WEIGHT, Long.MIN_VALUE),
             )
             out
         }
@@ -250,6 +281,29 @@ object Shelf {
         val pm = ctx.packageManager
         pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
     }.getOrNull()?.takeIf { it.isNotBlank() } ?: ShelfFeeds.SERVICES[pkg]?.name ?: pkg
+
+    /**
+     * What every app published to TvProvider, written to `logcat -s Shelf` on request (CONFIG
+     * `shelf_probe`): the channels, and each program's id, weight and the start of its title, in
+     * the provider's order. An app missing from it published nothing, and has no shelf.
+     */
+    fun probe(ctx: Context) {
+        Log.i(TAG, "probe: READ_TV_LISTINGS ${if (ctx.checkSelfPermission(READ_TV_LISTINGS) == PackageManager.PERMISSION_GRANTED) "granted" else "not granted"}")
+        fun list(name: String, uri: Uri, line: (Cursor) -> String) = try {
+            val c = ctx.contentResolver.query(uri, null, null, null, null)
+            if (c == null) Log.i(TAG, "probe $name: no TvProvider") else c.use {
+                Log.i(TAG, "probe $name: ${c.count}")
+                while (c.moveToNext() && c.position < 300) Log.i(TAG, "probe $name: ${c.str("package_name")} ${line(c)}")
+            }
+        } catch (e: Exception) {
+            Log.i(TAG, "probe $name: $e")
+        }
+        fun program(c: Cursor) = "id=${c.long("_id", -1)} weight=${c.str("weight")} type=${c.long("type", -1)} " +
+            "at=${c.long("last_playback_position_millis", 0)}/${c.long("duration_millis", 0)} “${c.str("title")?.take(24)}”"
+        list("channel", TvContract.Channels.CONTENT_URI) { "id=${it.long("_id", -1)} ${it.str("type")} “${it.str("display_name")}”" }
+        list("watch_next", TvContract.WatchNextPrograms.CONTENT_URI) { "engaged=${it.long("last_engagement_time_utc_millis", 0)} ${program(it)}" }
+        list("preview", TvContract.PreviewPrograms.CONTENT_URI) { "channel=${it.long("channel_id", -1)} ${program(it)}" }
+    }
 
     // -------------------------------------------------------------------- TMDB
 
@@ -302,16 +356,17 @@ object Shelf {
             }
         }
         // TMDB's terms ask for its credit, and JustWatch's for the availability data behind with_watch_providers.
-        return items.takeIf { it.isNotEmpty() }?.let { Content("${service.name} · Tendances (TMDB, JustWatch)", it) }
+        return items.takeIf { it.isNotEmpty() }?.let { Content("Trending on ${service.name} · TMDB, JustWatch", it) }
     }
 
     // ------------------------------------------------------------------ pictures
 
     /**
-     * Downloads (or reads from the disk cache) an item's picture, ready to show full screen: web
-     * art, or the `content://` / `android.resource://` art an app published to TvProvider.
+     * An item's picture for a shelf card of [w] × [h] px: web art, or the `content://` /
+     * `android.resource://` art an app published to TvProvider, downloaded once, kept on disk and
+     * decoded no larger than the card needs. Blocking.
      */
-    fun image(ctx: Context, url: String): Bitmap? {
+    fun card(ctx: Context, url: String, w: Int, h: Int): Bitmap? {
         val dir = File(ctx.cacheDir, "shelf").apply { mkdirs() }
         val f = File(dir, Integer.toHexString(url.hashCode()) + ".jpg")
         if (!f.exists()) try {
@@ -331,79 +386,18 @@ object Shelf {
             Log.w(TAG, "image $url failed: $e")
             return null
         }
-        return decode(f)
-            ?.let(::trimBars)
-            ?.let(::widen)
-            ?.let(::darken)
-            // Start the GPU upload now, off the frame that first shows it.
-            ?.also { it.prepareToDraw() }
-    }
-
-    /**
-     * Decodes at the smallest power-of-two reduction still about screen sized: art published to
-     * TvProvider can be 4K, 33 MB once decoded. Tiny art is refused.
-     */
-    private fun decode(f: File): Bitmap? {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(f.path, o)
-        val w = o.outWidth
-        val h = o.outHeight
-        if (w <= 0 || h <= 0) return null
-        val wide = w >= h
-        if (if (wide) w < MIN_WIDE else h < MIN_TALL) return null
+        if (o.outWidth < MIN_SIDE || o.outHeight < MIN_SIDE) return null
+        // The smallest power-of-two reduction that still covers the card: art published to TvProvider can be 4K.
         var sample = 1
-        if (wide) while (w / (sample * 2) >= 1280) sample *= 2
-        else while (h / (sample * 2) >= 720) sample *= 2
-        return BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply {
-            inSampleSize = sample
-            inMutable = true
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        })
+        while (o.outWidth / (sample * 2) >= w && o.outHeight / (sample * 2) >= h) sample *= 2
+        val b = BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        // Start the GPU upload now, off the frame that first shows it.
+        return (if (b.width > b.height) trimBars(b) else b).also { it.prepareToDraw() }
     }
 
-    /**
-     * Bakes the scrim that keeps the title readable into the picture itself:
-     * a full-screen gradient layer on top would cost the TV's GPU three more
-     * full-screen passes on every frame of a cross-fade.
-     */
-    private fun darken(b: Bitmap): Bitmap {
-        val out = if (b.isMutable) b else b.copy(Bitmap.Config.ARGB_8888, true).also { b.recycle() }
-        ShelfScrim().apply { setBounds(0, 0, out.width, out.height) }.draw(Canvas(out))
-        return out
-    }
-
-    /**
-     * A portrait poster would lose two thirds of itself to the full-screen crop: it is set instead on
-     * the right of a wide frame, clear of the title, over a blurred and zoomed copy of itself (as
-     * tvOS frames posters). Done once per picture, like the scrim.
-     */
-    private fun widen(b: Bitmap): Bitmap {
-        if (b.width >= b.height * 1.2f) return b
-        val w = 1280
-        val h = 720
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(out)
-        val p = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-        // The blur: the middle of the poster shrunk to a few dozen pixels, stretched back with filtering.
-        val small = Bitmap.createBitmap(48, 27, Bitmap.Config.ARGB_8888)
-        val band = b.width * 27 / 48
-        val top = ((b.height - band) / 2).coerceAtLeast(0)
-        Canvas(small).drawBitmap(b, Rect(0, top, b.width, top + band), Rect(0, 0, 48, 27), p)
-        c.drawBitmap(small, null, Rect(0, 0, w, h), p)
-        small.recycle()
-        c.drawColor(Color.argb(60, 0, 0, 0))
-        val ph = h * 0.6f
-        val pw = ph * b.width / b.height
-        val r = RectF(w * 0.93f - pw, h * 0.07f, w * 0.93f, h * 0.07f + ph)
-        c.save()
-        c.clipPath(Path().apply { addRoundRect(r, 14f, 14f, Path.Direction.CW) })
-        c.drawBitmap(b, null, r, p)
-        c.restore()
-        b.recycle()
-        return out
-    }
-
-    /** Live-stream covers are often letterboxed; cut the black bars so the picture fills the screen. */
+    /** Live-stream covers are often letterboxed; cut the black bars so the picture fills its card. */
     private fun trimBars(b: Bitmap): Bitmap {
         fun dark(y: Int): Boolean {
             var max = 0

@@ -10,11 +10,10 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.PixelFormat
-import android.graphics.Shader
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.graphics.Rect
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -47,9 +46,13 @@ import java.util.concurrent.Executors
  */
 class HomeActivity : Activity(), TileAdapter.Listener {
     companion object {
-        const val SHELF_SECONDS = 8
         private const val EXTRA_GUARD = "com.getisolated.canvasos.GUARD"
         private const val EXTRA_WAKE = "com.getisolated.canvasos.WAKE"
+        /** The Top Shelf: the space between two cards, and how dark (of 255) the wallpaper gets behind the row. */
+        private const val SHELF_GAP_DP = 14
+        private const val SHELF_SHADE = 96
+        /** While a film plays behind Home, the name pill's glass ([Frost]) reads its colours this often, each reading fading in over the last. */
+        private const val FROST_MS = 500L
         /** From the settings ("Personnaliser le Centre de contrôle"): the home opens with the Control Center in edit mode. */
         const val EXTRA_EDIT_CC = "com.getisolated.canvasos.EDIT_CC"
         /** From the phone page's « Ouvrir » ([PhoneServer]): open the grid entry [EXTRA_KEY] as OK on its tile would. */
@@ -71,6 +74,8 @@ class HomeActivity : Activity(), TileAdapter.Listener {
     private lateinit var root: FrameLayout
     private lateinit var scene: FrameLayout
     private lateinit var backdrop: FrameLayout
+    private val live by lazy { LiveBackground(this) }
+    private val grain by lazy { GrainView(this) }
     private lateinit var bg: ImageView
     private lateinit var header: FrameLayout
     private lateinit var clockText: TextView
@@ -89,14 +94,14 @@ class HomeActivity : Activity(), TileAdapter.Listener {
     private lateinit var ccButton: IconButton
     /** The small player top left ([Prefs.homePlayer]): cover, title and artist of what plays; OK opens its app. */
     private lateinit var homePlayer: HomePlayer
+    /** Local addition: the weather as a card, top left, in one row with the small player ([Prefs.weatherCard]). */
+    private lateinit var weatherCard: WeatherCard
     /** The lyrics layer of the scene, between the wallpaper and the dock (the Paroles button shows and hides it). */
     private lateinit var lyricsView: LyricsView
     private var lyricsOn = false
     /** How far the grid and the dock are pushed down while the lyrics show: a row, so the dock only peeks out. */
     private var lyricsShift = 0f
     private val lyricsTween = Tween()
-    /** The Top Shelf picture in front, for glass baked over the shelf; null while the shelf is down. */
-    private var shelfPic: Bitmap? = null
     /** Remote shortcuts ([KeyMap], Réglages → Télécommande), read again whenever the home screen comes back. */
     private var keyBindings: List<KeyMap.Binding> = emptyList()
     /** The bound key held down, and whether its hold already acted (its release then does nothing). */
@@ -113,7 +118,8 @@ class HomeActivity : Activity(), TileAdapter.Listener {
     private val io = Executors.newSingleThreadExecutor()
     private val sheets = ArrayList<Sheet>()
 
-    private val cols = 5
+    /** Six to a row, as tvOS has them now (five before): the dock holds six apps. */
+    private val cols = 6
     private var tileW = 0
     private var tileH = 0
     /** Space between two tiles of a row. */
@@ -141,64 +147,140 @@ class HomeActivity : Activity(), TileAdapter.Listener {
     private lateinit var dock: ImageView
     private val dockRect = Rect()
     private var dockRadius = 0f
-    /** The glass baked over the home picture, kept for when the shelf goes away. */
+    /** The glass baked over the home picture, kept for when the lyrics' shade goes away. */
     @Volatile private var homeDock: Bitmap? = null
     /** The glass the dock shows, or is fading to. */
     private var dockShown: Bitmap? = null
     private var dockFade: FadeDrawable? = null
     private val dockTween = Tween()
 
-    /** Top Shelf: content of the focused dock app filling the screen above the dock. */
-    private lateinit var shelf: FrameLayout
-    private lateinit var shelfPics: FrameLayout
-    private var shelfFront: ImageView? = null
-    /** The dock's glass over [shelfFront]'s picture, baked before the picture shows. */
-    private var shelfGlass: Bitmap? = null
-    private val shelfTween = Tween()
-    private lateinit var shelfSource: TextView
-    private lateinit var shelfTitle: TextView
-    private lateinit var shelfMeta: TextView
-    private lateinit var shelfInfo: LinearLayout
-    private lateinit var shelfDots: LinearLayout
-    private val net = Executors.newFixedThreadPool(2)
-    private var shelfPkg: String? = null
-    private var pendingShelf: String? = null
-    /** The app whose content is being fetched for the shelf; an answer for any other app is dropped. */
-    private var shelfLoading: String? = null
-    private var shelfItems: List<Shelf.Item> = emptyList()
-    private var shelfIndex = 0
-    private var shelfShown = false
-    private val shelfShow = Runnable { pendingShelf?.let { showShelf(it) } }
-    /** How the shelf comes and goes (a ViewPropertyAnimator's default curve, as it had). */
-    private val shelfCurve = android.view.animation.AccelerateDecelerateInterpolator()
-    private val shelfAdvance = object : Runnable {
-        override fun run() {
-            if (!shelfShown || shelfItems.size < 2) return
-            val pkg = shelfPkg ?: return
-            val items = shelfItems
-            val from = shelfIndex
-            net.execute {
-                // The next item whose picture loads: a broken or tiny one is skipped, not shown forever.
-                var next = -1
-                var b: Bitmap? = null
-                for (k in 1..minOf(3, items.size - 1)) {
-                    val j = (from + k) % items.size
-                    b = Shelf.image(this@HomeActivity, items[j].image)
-                    if (b != null) { next = j; break }
+    /**
+     * Local addition: the dock's glass over a film ([LiveSlab], the dock's foreground). The film's
+     * picture behind the dock is copied and baked on [glass], [Prefs.glassFps] times a second, so
+     * the slab shows what moves behind it and not the still wallpaper the film covers.
+     */
+    private lateinit var slab: LiveSlab
+    private val slabRegion = Rect()
+    private val slabGrab by lazy { Bitmap.createBitmap(slab.srcW, slab.srcH, Bitmap.Config.ARGB_8888) }
+    private val glassThread = android.os.HandlerThread("glass").apply { start() }
+    private val glass = Handler(glassThread.looper)
+    @Volatile private var slabOn = false
+    @Volatile private var slabMs = 66L
+    private var slabFails = 0
+    /** For the log (`adb logcat -s canvasOSGlass`): frames baked, and the time their copies and bakes took, since the last line. */
+    private var slabFrames = 0
+    private var slabCopyMs = 0L
+    private var slabBakeMs = 0L
+    private var slabSince = 0L
+    /** Each start of the loop has a number of its own: one that was stopped and started again does not run twice. */
+    @Volatile private var slabRun = 0
+
+    private fun slabStep(run: Int) {
+        if (!slabOn || run != slabRun) return
+        val t0 = android.os.SystemClock.uptimeMillis()
+        live.copy(slabRegion, slabGrab, glass) { ok ->
+            if (!slabOn || run != slabRun) return@copy
+            val t1 = android.os.SystemClock.uptimeMillis()
+            if (ok) {
+                slabFails = 0
+                val b = slab.bake(slabGrab)
+                main.post { if (slabOn) slab.show(b) }
+                val t2 = android.os.SystemClock.uptimeMillis()
+                slabFrames++; slabCopyMs += t1 - t0; slabBakeMs += t2 - t1
+                if (t2 - slabSince > 10_000) {
+                    if (slabSince > 0) android.util.Log.d("canvasOSGlass", "live dock: ${slabFrames * 1000f / (t2 - slabSince)} fps, copy ${slabCopyMs.toFloat() / slabFrames} ms, bake ${slabBakeMs.toFloat() / slabFrames} ms")
+                    slabFrames = 0; slabCopyMs = 0; slabBakeMs = 0; slabSince = t2
                 }
-                val pic = b
-                val at = next
-                // Baked before the picture moves, so the dock's glass changes with it, not after it.
-                val glass = pic?.let { bakeDock(it) }
-                main.post {
-                    if (shelfPkg == pkg && shelfShown && !control.isOpen && shelfItems === items) {
-                        if (pic != null && glass != null) showShelfItem(at, pic, glass)
-                        main.postDelayed(this, SHELF_SECONDS * 1000L)
+            } else if (++slabFails > 20) {
+                // The film's picture cannot be read here: a slab of clear glass, which what is behind simply shows through.
+                android.util.Log.w("canvasOSGlass", "live dock: the film cannot be copied, see-through glass instead")
+                main.post { slab.seeThrough = true; slabSync() }
+                return@copy
+            }
+            glass.postDelayed({ slabStep(run) }, (slabMs - (android.os.SystemClock.uptimeMillis() - t0)).coerceAtLeast(2))
+        }
+    }
+
+    /** Starts and stops the dock's live glass with what is on screen: a film showing, Home in front, the dock in its place, no lyrics. */
+    private fun slabSync() {
+        val a = if (resumed && !lyricsOn) live.view.alpha else 0f
+        slab.strength = a
+        // Clear glass shows the film itself: the glass baked over the still wallpaper gives way to it.
+        dock.imageAlpha = if (slab.seeThrough) ((1f - a) * 255).toInt() else 255
+        val on = a > 0f && dock.alpha > 0f && !slab.seeThrough
+        if (on == slabOn) return
+        slabOn = on
+        if (on) { val run = ++slabRun; slabSince = 0; glass.post { slabStep(run) } } else if (a == 0f) slab.clear()
+    }
+
+    /** The name pill's glass ([Frost]): the wash of the picture behind it ([FrostField]), worked out on [glass]. */
+    private val frostGrab by lazy { Bitmap.createBitmap(FrostField.GRAB_W, FrostField.GRAB_H, Bitmap.Config.ARGB_8888) }
+    private var frostBusy = false
+    /** What the wash on screen was made from: the still picture, or [live] for a film's. */
+    private var frostOf: Any? = null
+    private var frostIdle = 0
+    /** While a film plays, the wash follows its colours: read twice a second, off the main thread. Back to the still wallpaper's once no film shows. */
+    private val frostInUse get() = NAME_PILL
+    private val frostTick = object : Runnable {
+        override fun run() {
+            main.removeCallbacks(this)
+            if (!resumed || !frostInUse) return
+            if (!live.showing) {
+                // Not at once: between two films the picture is away for a second.
+                if (++frostIdle >= 5) frostFromStill(1000)
+            } else if (!frostBusy) {
+                frostIdle = 0
+                frostBusy = true
+                glass.post {
+                    live.copy(null, frostGrab, glass) { ok ->
+                        val w = if (ok) FrostField.render(frostGrab) else null
+                        main.post {
+                            frostBusy = false
+                            if (w != null && resumed && live.showing) { frostOf = live; FrostField.show(w, FROST_MS) }
+                        }
                     }
                 }
             }
+            main.postDelayed(this, FROST_MS)
         }
     }
+
+    /** The wash of the still wallpaper: worked out once per picture, fading in with it over [ms]. Not while a film shows. */
+    private fun frostFromStill(ms: Long) {
+        val pic = bgShown ?: return
+        if (!frostInUse || live.showing || frostOf === pic) return
+        glass.post {
+            val w = FrostField.renderStill(pic)
+            main.post { if (!isDestroyed && bgShown === pic && !live.showing) { frostOf = pic; FrostField.show(w, ms) } }
+        }
+    }
+
+    /**
+     * Top Shelf: what the focused dock app published, as a row of cards over the wallpaper, above
+     * the dock (tvOS's Top Shelf). The wallpaper stays, only shaded a little behind the row.
+     */
+    private lateinit var shelf: FrameLayout
+    /** The heading and the cards: what fades and slides when the focused app changes. */
+    private lateinit var shelfRow: LinearLayout
+    private lateinit var shelfHeading: TextView
+    private lateinit var shelfCards: LinearLayout
+    private val shelfTween = Tween()
+    private val shelfRowTween = Tween()
+    private val net = Executors.newFixedThreadPool(3)
+    /** Finds what an app's shelf shows and waits for its pictures, one app at a time. */
+    private val shelfLoader = Executors.newSingleThreadExecutor()
+    private var shelfPkg: String? = null
+    private var pendingShelf: String? = null
+    /** The app whose content is being fetched for the shelf; an answer for any other app is dropped. */
+    @Volatile private var shelfLoading: String? = null
+    /** The cards the row shows: the same ones again (back from an app) are left as they are. */
+    private var shelfItems: List<Shelf.Item> = emptyList()
+    private var shelfShown = false
+    /** Back from an app: what the row shows may be out of date, and is asked for again. */
+    private var shelfStale = false
+    private val shelfShow = Runnable { pendingShelf?.let { showShelf(it) } }
+    /** How the shelf comes and goes (a ViewPropertyAnimator's default curve, as it had). */
+    private val shelfCurve = android.view.animation.AccelerateDecelerateInterpolator()
 
     /** Position being dragged in "edit home screen" mode, or -1. */
     private var moving = -1
@@ -248,6 +330,8 @@ class HomeActivity : Activity(), TileAdapter.Listener {
     }
 
     private fun firmwareSaverDelay(): Long? {
+        // Local addition: the launcher's own idle time ([Prefs.saverIdleMin]) comes first.
+        prefs.saverIdleMin.takeIf { it > 0 }?.let { return it * 60_000L }
         val t = runCatching { Settings.System.getLong(contentResolver, "screen_saver_timeout") }.getOrNull() ?: return null
         return if (t > 0) maxOf(30_000L, t - 15_000L) else null
     }
@@ -339,7 +423,10 @@ class HomeActivity : Activity(), TileAdapter.Listener {
         runCatching { unregisterReceiver(screenOn) }
         runCatching { unregisterReceiver(tileReceiver) }
         io.shutdown()
+        slabOn = false
+        glassThread.quitSafely()
         net.shutdown()
+        shelfLoader.shutdown()
         super.onDestroy()
     }
 
@@ -354,7 +441,10 @@ class HomeActivity : Activity(), TileAdapter.Listener {
         scene.addView(backdrop, match())
         bg = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
         backdrop.addView(bg, match())
-        // The lyrics darken the wallpaper (and the shelf's picture) and stand under the dock, the grid and the header.
+        // Local addition (Ambience.kt): a looping film over the still wallpaper, and film grain over both.
+        backdrop.addAmbience(live, grain, backdrop.indexOfChild(bg))
+        grain.visibility = if (prefs.grain) View.VISIBLE else View.GONE
+        // The lyrics darken the wallpaper and stand under the dock, the grid and the header.
         lyricsView = LyricsView(this, io).apply {
             // No lyrics for this track (or LRCLIB out of reach): the button stays in, and the lyrics, if up, go.
             onAvailability = { ok ->
@@ -369,15 +459,19 @@ class HomeActivity : Activity(), TileAdapter.Listener {
         val dm = resources.displayMetrics
         sw = dm.widthPixels
         sh = dm.heightPixels
-        // Proportions measured from a 1920×1080 tvOS 26 screenshot.
+        FrostField.screenW = sw
+        FrostField.screenH = sh
+        // Proportions measured from a 1920×1080 tvOS 26 screenshot, since brought to six columns.
         val side = (sw * 0.0583f).toInt()          // 112 px
-        val gap = (sw * 0.0292f).toInt()           // 56 px
+        // The Top Shelf's gap: its six posters stand exactly over the dock's six tiles.
+        val gap = dp(SHELF_GAP_DP)                 // 28 px
         gridGap = gap
-        tileW = (sw - side * 2 - gap * (cols - 1)) / cols
+        tileW = (sw - side * 2 - gap * (cols - 1)) / cols   // 259 px
         tileH = tileW * 9 / 16
-        rowPitch = (sh * 0.2463f).toInt()          // 266 px
-        // The dock sits at the bottom; only the top edge of the next row peeks out below it.
-        firstRowY = (sh * 0.744f).toInt()          // 804 px; next row just peeks above the bottom edge
+        // A row and, under it, room for a focused tile's name ([TileCell.label]).
+        rowPitch = tileH + dp(52)                  // 249 px
+        // The dock sits at the bottom; only the top edge of the next row peeks out below it, clear of the name under a dock tile.
+        firstRowY = (sh * 0.99f).toInt() - rowPitch   // 820 px
         expandedRowY = (sh * 0.36f).toInt()
 
         // The dock hugs the first row: a focused tile (scaled 1.12) nearly touches its edges.
@@ -387,6 +481,14 @@ class HomeActivity : Activity(), TileAdapter.Listener {
         buildShelf(side)
         scene.addView(lyricsView, match())
         dock = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_XY }
+        // Over a film, the same glass baked from the film's own picture, frame after frame (slabSync).
+        slab = LiveSlab(dockRect.width(), dockRect.height(), dockRadius)
+        slabRegion.set(dockRect)
+        slabRegion.inset(-slab.margin, -slab.margin)
+        dock.foreground = slab
+        glass.post { slab.prepare() }
+        live.onAlpha = { slabSync() }
+        live.onShown = { frostIdle = 0; frostTick.run() }
         scene.addView(dock, FrameLayout.LayoutParams(dockRect.width(), dockRect.height()).apply {
             leftMargin = dockRect.left; topMargin = dockRect.top
         })
@@ -459,7 +561,7 @@ class HomeActivity : Activity(), TileAdapter.Listener {
         ccButton.nextFocusRightId = avatar.id
         avatar.nextFocusLeftId = ccButton.id
         // The small player, top left, its middle level with the corner buttons' (26 + 8 + 14 dp). Its
-        // glass is baked over what the header stands on: the wallpaper, or the shelf's picture.
+        // glass is baked over what the header stands on: the wallpaper.
         homePlayer = HomePlayer(this, io, SceneSource(scene) { listOf(header) }) { pkg -> openPlaying(pkg) }.apply {
             onLost = { focusAt(focusedPos) }
             onDown = { focusAt(focusedPos) }
@@ -470,8 +572,18 @@ class HomeActivity : Activity(), TileAdapter.Listener {
                 if (n == null && lyricsOn) setLyricsShown(false)
             }
         }
-        header.addView(homePlayer, FrameLayout.LayoutParams(-2, dp(HomePlayer.HEIGHT_DP), Gravity.START or Gravity.TOP).apply {
-            leftMargin = dp(32); topMargin = dp(26)
+        // Local addition: the weather card first, the player after it, so that music starting moves nothing.
+        weatherCard = WeatherCard(this)
+        val topLeft = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            addView(weatherCard, LinearLayout.LayoutParams(-2, dp(WeatherCard.HEIGHT_DP)).apply { marginEnd = dp(10) })
+            addView(homePlayer, LinearLayout.LayoutParams(-2, dp(HomePlayer.HEIGHT_DP)))
+        }
+        header.addView(topLeft, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply {
+            topMargin = dp(26)
         })
         scene.addView(header, match())
 
@@ -523,6 +635,7 @@ class HomeActivity : Activity(), TileAdapter.Listener {
                 // The glass was baked for its resting place, so it fades out quickly once it moves.
                 dock.translationY = -off + lyricsShift
                 dock.alpha = (1f - off / (rowPitch * 0.7f)).coerceIn(0f, 1f)
+                slabSync()
                 // The large clock gives way to the rows coming up under it.
                 if (!shelfShown) bigClock.alpha = dock.alpha
             }
@@ -595,14 +708,15 @@ class HomeActivity : Activity(), TileAdapter.Listener {
                 val pic = FadeDrawable(bgShown, bmp).also { bg.setImageDrawable(it) }
                 bgFade = pic
                 bgShown = bmp
-                if (!shelfShown) homePlayer.refreshGlass()
-                // Under the shelf the dock refracts the shelf's picture: homeDock waits for the shelf to go.
-                val glassFade = if (shelfShown) null else stageDock(glass)
-                if (!shelfShown) control.backgroundChanging(ms) { drawFinalScene(it) }
+                homePlayer.refreshGlass()
+                // The name pill's glass takes the new picture's colours as it fades in.
+                frostFromStill(ms)
+                val glassFade = stageDock(glass)
+                control.backgroundChanging(ms) { drawFinalScene(it) }
                 // The small player's glass fades to the new picture in step with it.
-                if (!shelfShown) homePlayer.glassFollow(ms, curve) { drawFinalScene(it) }
+                homePlayer.glassFollow(ms, curve) { drawFinalScene(it) }
                 runFade(bgTween, pic, ms, curve)
-                glassFade?.let { runFade(dockTween, it, ms, curve) }
+                runFade(dockTween, glassFade, ms, curve)
             }
         }
     }
@@ -640,7 +754,7 @@ class HomeActivity : Activity(), TileAdapter.Listener {
             main.post {
                 val why = when {
                     isDestroyed -> "destroyed"; bgShown !== pic -> "picture changed"; lyricsOn != on -> "lyrics toggled meanwhile"
-                    on && (lyricsShiftTarget > 0f) != shifted -> "shift changed"; shelfShown -> "shelf up"; dockShown === g -> "same glass"; else -> null
+                    on && (lyricsShiftTarget > 0f) != shifted -> "shift changed"; dockShown === g -> "same glass"; else -> null
                 }
                 android.util.Log.d("canvasOSLyrics", "dock glass on=$on shifted=$shifted -> ${why ?: "staged"}")
                 if (why != null) return@post
@@ -671,7 +785,7 @@ class HomeActivity : Activity(), TileAdapter.Listener {
 
     /**
      * The home scene as the transitions under way will leave it: the background and the dock at
-     * the end of their fades, the shelf shown with its front picture settled, or gone. The Control
+     * the end of their fades, the shelf's row settled in place, or gone. The Control
      * Center's glass takes it as its target ([ControlCenter.backgroundChanging]), so it changes
      * with the background instead of after it. Read when called: a later transition's end wins.
      */
@@ -684,15 +798,9 @@ class HomeActivity : Activity(), TileAdapter.Listener {
             if (shelfShown) {
                 alpha(shelf, 1f)
                 alpha(bigClock, 0f)
-                val front = shelfFront
-                for (k in 0 until shelfPics.childCount) shelfPics.getChildAt(k).let { alpha(it, if (it === front) 1f else 0f) }
-                front?.let { v ->
-                    val sx = v.scaleX; val sy = v.scaleY
-                    if (sx != 1f || sy != 1f) { v.scaleX = 1f; v.scaleY = 1f; undo += { v.scaleX = sx; v.scaleY = sy } }
-                }
-                alpha(shelfInfo, 1f)
-                val ty = shelfInfo.translationY
-                if (ty != 0f) { shelfInfo.translationY = 0f; undo += { shelfInfo.translationY = ty } }
+                alpha(shelfRow, 1f)
+                val ty = shelfRow.translationY
+                if (ty != 0f) { shelfRow.translationY = 0f; undo += { shelfRow.translationY = ty } }
             } else {
                 alpha(shelf, 0f)
                 alpha(bigClock, dock.alpha)
@@ -703,178 +811,188 @@ class HomeActivity : Activity(), TileAdapter.Listener {
     // ------------------------------------------------------------------- shelf
 
     private fun buildShelf(side: Int) {
-        shelf = FrameLayout(this).apply { alpha = 0f; visibility = View.INVISIBLE }
-        shelfPics = FrameLayout(this)
-        shelf.addView(shelfPics, FrameLayout.LayoutParams(-1, -1))
-        val shadow = { t: TextView -> t.setShadowLayer(dp(10).toFloat(), 0f, dp(1).toFloat(), Color.argb(150, 0, 0, 0)) }
-        shelfSource = text(16f, Color.argb(200, 255, 255, 255), weight = 600).also(shadow)
-        shelfTitle = text(38f, weight = 700).apply {
-            maxLines = 2
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            setLineSpacing(0f, 1.08f)
-        }.also(shadow)
-        shelfMeta = text(17f, Color.argb(210, 255, 255, 255), weight = 500).apply {
+        shelf = FrameLayout(this).apply { alpha = 0f; visibility = View.INVISIBLE; clipChildren = false }
+        // A soft shade from under the status row down: the captions stay readable over a bright photo.
+        shelf.addView(View(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.TRANSPARENT, Color.argb(SHELF_SHADE, 0, 0, 0), Color.argb(SHELF_SHADE, 0, 0, 0)))
+        }, FrameLayout.LayoutParams(-1, (sh * 0.86f).toInt(), Gravity.BOTTOM))
+        shelfHeading = text(16f, Color.argb(235, 255, 255, 255), weight = 600).apply {
             maxLines = 1
-            // Apps' own descriptions (Watch Next) run long.
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        }.also(shadow)
-        shelfInfo = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(shelfSource)
-            addView(shelfTitle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
-            addView(shelfMeta, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(10) })
+            setShadowLayer(dp(8).toFloat(), 0f, dp(1).toFloat(), Color.argb(150, 0, 0, 0))
         }
-        val above = sh - dockRect.top + dp(30)
-        shelf.addView(shelfInfo, FrameLayout.LayoutParams((sw * 0.56f).toInt(), -2, Gravity.BOTTOM or Gravity.START).apply {
-            leftMargin = side; bottomMargin = above
-        })
-        shelfDots = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        shelf.addView(shelfDots, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
-            rightMargin = side; bottomMargin = above + dp(4)
+        shelfCards = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            // The cards' shadows fall outside them.
+            clipChildren = false
+            clipToPadding = false
+        }
+        shelfRow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            addView(shelfHeading, LinearLayout.LayoutParams(-1, -2))
+            addView(shelfCards, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        }
+        // As wide as the dock's row of tiles and starting where it does; the captions end clear of the dock.
+        shelf.addView(shelfRow, FrameLayout.LayoutParams(sw - side * 2, -2, Gravity.BOTTOM or Gravity.START).apply {
+            leftMargin = side; bottomMargin = sh - dockRect.top + dp(20)
         })
         backdrop.addView(shelf, FrameLayout.LayoutParams(-1, -1))
     }
 
+    /** How many cards of [shape] the row holds, and their size in px: the row is exactly as wide as the dock's tiles. */
+    private fun shelfCardSize(shape: Int): Triple<Int, Int, Int> {
+        val n = if (shape == Shelf.WIDE) 5 else 6
+        val w = (shelfRow.layoutParams.width - dp(SHELF_GAP_DP) * (n - 1)) / n
+        return Triple(n, w, when (shape) { Shelf.TALL -> w * 3 / 2; Shelf.SQUARE -> w; else -> w * 9 / 16 })
+    }
+
+    /** One card: the picture with the app tiles' corners and a soft shadow, how far the user got along its bottom, two lines under it. */
+    private fun shelfCard(item: Shelf.Item, pic: Bitmap, w: Int, h: Int): View {
+        val card = FrameLayout(this).apply {
+            setBackgroundColor(Color.rgb(32, 32, 36))
+            clipRounded(dp(11).toFloat())
+            elevation = dp(8).toFloat()
+            addView(ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setImageBitmap(pic) }, FrameLayout.LayoutParams(-1, -1))
+        }
+        if (item.progress > 0f) {
+            // The bar reads on any picture: a little shade under it.
+            card.addView(View(this).apply {
+                background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.TRANSPARENT, Color.argb(150, 0, 0, 0)))
+            }, FrameLayout.LayoutParams(-1, dp(30), Gravity.BOTTOM))
+            val track = w - dp(16)
+            val bar = FrameLayout(this).apply {
+                background = rounded(Color.argb(90, 255, 255, 255), dp(2).toFloat())
+                addView(View(context).apply { background = rounded(Color.WHITE, dp(2).toFloat()) },
+                    FrameLayout.LayoutParams((track * item.progress).toInt().coerceAtLeast(dp(4)), -1))
+            }
+            card.addView(bar, FrameLayout.LayoutParams(track, dp(3), Gravity.BOTTOM or Gravity.START).apply { leftMargin = dp(8); bottomMargin = dp(8) })
+        }
+        // A hairline of light around the card: a dark poster keeps its edge on a dark picture.
+        card.addView(View(this).apply {
+            background = GradientDrawable().apply { cornerRadius = dp(11).toFloat(); setStroke(dp(1), Color.argb(34, 255, 255, 255)) }
+        }, FrameLayout.LayoutParams(-1, -1))
+        fun line(t: TextView, s: String) = t.apply {
+            text = s
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setShadowLayer(dp(6).toFloat(), 0f, dp(1).toFloat(), Color.argb(160, 0, 0, 0))
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            addView(card, LinearLayout.LayoutParams(w, h))
+            addView(line(text(15f, weight = 600), item.title), LinearLayout.LayoutParams(w, -2).apply { topMargin = dp(10) })
+            addView(line(text(13f, Color.argb(190, 255, 255, 255), weight = 500), item.meta), LinearLayout.LayoutParams(w, -2).apply { topMargin = dp(4) })
+        }
+    }
+
     private fun showShelf(pkg: String) {
         pendingShelf = null
+        shelfStale = false
         shelfLoading = pkg
-        net.execute {
-            // Watch Next, TMDB or the web, whichever has something (Shelf.load).
+        shelfLoader.execute {
+            // Focus moved on while an earlier app's pictures were loading.
+            if (shelfLoading != pkg) return@execute
+            // Watch Next, a preview channel, TMDB or the web, whichever has something (Shelf.load).
             val content = Shelf.load(this, pkg)
             val items = content?.items.orEmpty()
-            // Start on the first item whose picture loads; art that is missing or too small is skipped.
-            var start = -1
-            var first: Bitmap? = null
-            for (k in 0 until minOf(3, items.size)) {
-                first = Shelf.image(this, items[k].image)
-                if (first != null) { start = k; break }
-            }
-            val pic = first
-            val at = start
-            // Baked before the shelf appears, so the dock's glass comes with it, not after it.
-            val glass = pic?.let { bakeDock(it) }
+            // One shape for the whole row: the one most of its pictures have.
+            val shape = items.groupingBy { it.shape }.eachCount().maxByOrNull { it.value }?.key ?: Shelf.WIDE
+            val (n, w, h) = shelfCardSize(shape)
+            // Every picture before anything shows: the row comes up whole, not card by card. A
+            // picture that is missing or too small gives its place to the next item.
+            val cards = runCatching {
+                items.take(n + 3).map { it to net.submit(java.util.concurrent.Callable { Shelf.card(this, it.image, w, h) }) }
+                    .mapNotNull { (item, pic) -> pic.get()?.let { item to it } }
+                    .take(n)
+            }.getOrDefault(emptyList())
             main.post {
-                if (shelfLoading != pkg || control.isOpen) return@post
+                if (shelfLoading != pkg || control.isOpen || isDestroyed) return@post
                 shelfLoading = null
-                if (content == null || pic == null || glass == null) {
+                if (content == null || cards.isEmpty()) {
                     // The focused app has nothing to show: the previous app's shelf fades out now.
                     if (adapter.apps.getOrNull(focusedPos)?.pkg == pkg) hideShelf()
                     return@post
                 }
                 shelfPkg = pkg
-                shelfItems = items
-                shelfSource.text = content.source
-                shelfDots.removeAllViews()
-                repeat(items.size) {
-                    shelfDots.addView(View(this).apply { background = rounded(Color.WHITE, dp(4).toFloat()) },
-                        LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginStart = dp(7) })
-                }
-                showShelfItem(at, pic, glass)
-                setShelfVisible(true)
-                main.removeCallbacks(shelfAdvance)
-                main.postDelayed(shelfAdvance, SHELF_SECONDS * 1000L)
+                fillShelf(content.source, cards, w, h)
             }
         }
     }
 
     /**
-     * Shows item [i] with its picture [b] and [glass], the dock's glass over it. While the shelf is
-     * shown, the dock's glass and the Control Center's follow the picture on the same frames; while
-     * it is appearing, [setShelfVisible] brings the glass along with the shelf.
+     * Puts [cards] in the row under [heading]. A shelf that is down comes up with them; one that is
+     * up for another app fades its row out, then the new one in, the shade staying where it is.
      */
-    private fun showShelfItem(i: Int, b: Bitmap, glass: Bitmap) {
-        val item = shelfItems.getOrNull(i) ?: return
-        shelfIndex = i
-        shelfPic = b
-        // The new picture fades in over the old one, settling from a slight zoom.
-        val old = shelfFront
-        val pic = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            setImageBitmap(b)
-            alpha = 0f
-            scaleX = 1.04f; scaleY = 1.04f
+    private fun fillShelf(heading: String, cards: List<Pair<Shelf.Item, Bitmap>>, w: Int, h: Int) {
+        val items = cards.map { it.first }
+        if (shelfShown && items == shelfItems && shelfHeading.text.toString() == heading) return
+        val fill = {
+            shelfItems = items
+            shelfHeading.text = heading
+            shelfCards.removeAllViews()
+            cards.forEachIndexed { k, (item, pic) ->
+                shelfCards.addView(shelfCard(item, pic, w, h), LinearLayout.LayoutParams(w, -2).apply { if (k > 0) leftMargin = dp(SHELF_GAP_DP) })
+            }
+            // The Control Center's glass, if it opens now, is blurred from the scene with this row.
+            control.backgroundChanging(0) { drawFinalScene(it) }
         }
-        shelfPics.addView(pic, FrameLayout.LayoutParams(-1, -1))
-        // Laid out now, not at the next frame: the glass samples the final scene before that frame,
-        // and a picture without a size yet would be missing from it (the capsule then lagged a reading).
-        if (shelfPics.width > 0 && shelfPics.height > 0) {
-            pic.measure(View.MeasureSpec.makeMeasureSpec(shelfPics.width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(shelfPics.height, View.MeasureSpec.EXACTLY))
-            pic.layout(0, 0, shelfPics.width, shelfPics.height)
+        val rise = {
+            shelfRowTween.start(380, Motion.ease) { p ->
+                shelfRow.alpha = p
+                shelfRow.translationY = lerp(dp(12).toFloat(), 0f, p)
+            }
         }
-        shelfFront = pic
-        shelfGlass = glass
-        shelfInfo.animate().cancel()
-        shelfInfo.alpha = 0f
-        shelfInfo.translationY = dp(10).toFloat()
-        shelfTitle.text = item.title
-        shelfMeta.text = item.meta
-        shelfInfo.animate().alpha(1f).translationY(0f).setDuration(450).setStartDelay(150).start()
-        for (k in 0 until shelfDots.childCount) shelfDots.getChildAt(k).alpha = if (k == i) 1f else 0.35f
-        val ms = if (old == null) 0L else 700L
-        // The dock refracts the new picture: staged now, moved with it.
-        val glassFade = if (shelfShown) stageDock(glass) else null
-        if (shelfShown) {
-            control.backgroundChanging(ms) { drawFinalScene(it) }
-            homePlayer.glassFollow(ms, Motion.ease) { drawFinalScene(it) }
+        if (!shelfShown) {
+            shelfRow.alpha = 0f
+            fill()
+            setShelfVisible(true)
+            rise()
+        } else {
+            val a0 = shelfRow.alpha
+            shelfRowTween.start(150, Motion.ease, end = { fill(); rise() }) { p -> shelfRow.alpha = lerp(a0, 0f, p) }
         }
-        // One Tween per picture: a newer one starting does not cut this one short.
-        Tween().start(ms, Motion.ease, end = { if (old != null) shelfPics.removeView(old) }) { p ->
-            pic.alpha = p
-            pic.scaleX = lerp(1.04f, 1f, p); pic.scaleY = pic.scaleX
-        }
-        glassFade?.let { runFade(dockTween, it, ms, Motion.ease) }
-        // Fetch the next picture ahead of time.
-        shelfItems.getOrNull((i + 1) % shelfItems.size)?.let { n -> net.execute { Shelf.image(this, n.image) } }
     }
 
     private fun setShelfVisible(v: Boolean) {
         if (v == shelfShown) return
         shelfShown = v
-        if (v) shelf.visibility = View.VISIBLE else bg.visibility = View.VISIBLE
-        if (!v) shelfPic = null
+        if (v) shelf.visibility = View.VISIBLE
         // The large clock gives way to the shelf.
         bigClock.animate().alpha(if (v) 0f else dock.alpha).setDuration(350).start()
-        // The shelf, the dock's glass and the Control Center's glass change together: staged, then
-        // started in the same frame with the same duration and curve.
-        val ms = if (v) 500L else 350L
-        val curve = shelfCurve
-        val glassFade = (if (v) shelfGlass else homeDock)?.let { stageDock(it) }
+        val ms = if (v) 380L else 260L
         control.backgroundChanging(ms) { drawFinalScene(it) }
-        // The small player's glass fades with the shelf.
-        homePlayer.glassFollow(ms, curve) { drawFinalScene(it) }
         val a0 = shelf.alpha
         val a1 = if (v) 1f else 0f
-        shelfTween.start(ms, curve, end = {
-            // The shelf covers the whole screen: stop drawing the photo underneath it.
-            if (shelfShown) bg.visibility = View.INVISIBLE
-            else {
+        val y0 = shelfRow.translationY
+        shelfTween.start(ms, shelfCurve, end = {
+            if (!shelfShown) {
                 shelf.visibility = View.INVISIBLE
-                shelfPics.removeAllViews()
-                shelfFront = null
+                shelfCards.removeAllViews()
+                shelfItems = emptyList()
             }
-        }) { shelf.alpha = lerp(a0, a1, it) }
-        glassFade?.let { runFade(dockTween, it, ms, curve) }
+        }) {
+            shelf.alpha = lerp(a0, a1, it)
+            // Going, the row sinks a little towards the dock.
+            if (!v) shelfRow.translationY = lerp(y0, dp(10).toFloat(), it)
+        }
     }
 
     private fun hideShelf() {
         main.removeCallbacks(shelfShow)
-        main.removeCallbacks(shelfAdvance)
+        shelfRowTween.cancel()
         pendingShelf = null
         shelfLoading = null
         shelfPkg = null
         setShelfVisible(false)
     }
 
-    fun pauseShelfRotation() {
+    /** The Control Center opens: a shelf about to load waits for the dock to be focused again. */
+    fun holdShelf() {
         main.removeCallbacks(shelfShow)
-        main.removeCallbacks(shelfAdvance)
-    }
-
-    fun resumeShelfRotation() {
-        if (shelfShown) {
-            main.removeCallbacks(shelfAdvance)
-            main.postDelayed(shelfAdvance, SHELF_SECONDS * 1000L)
-        }
     }
 
     private fun updateClock() {
@@ -923,7 +1041,10 @@ class HomeActivity : Activity(), TileAdapter.Listener {
         // Offline, the weather goes rather than showing a forecast that can no longer be refreshed.
         val f = if (prefs.weather && Net.isConnected(this)) Weather.cached(this) else null
         val style = prefs.clockStyle
-        wxCorner.visibility = if (f != null && style == Prefs.CLOCK_CORNER) View.VISIBLE else View.GONE
+        // The card says it all: the small reading beside the clock steps aside for it.
+        val card = prefs.weatherCard && style == Prefs.CLOCK_CORNER
+        weatherCard.bind(prefs.weatherPlace, if (card) f else null)
+        wxCorner.visibility = if (f != null && style == Prefs.CLOCK_CORNER && !card) View.VISIBLE else View.GONE
         wxLine.visibility = if (f != null && style == Prefs.CLOCK_LARGE) View.VISIBLE else View.GONE
         if (f != null) {
             val icon = Weather.icon(f)
@@ -1016,12 +1137,11 @@ class HomeActivity : Activity(), TileAdapter.Listener {
         main.removeCallbacks(shelfShow)
         // Shelf.has is cheap; what there is to show is found off the main thread (showShelf). Inputs and folders have none.
         if (!lyricsOn && pos < cols && pkg != null && app.input == null && app.folder == null && pkg != packageName && moving < 0 && Shelf.has(this, pkg)) {
-            if (pkg != shelfPkg || !shelfShown) {
+            if (pkg != shelfPkg || !shelfShown || shelfStale) {
                 // The shelf of the previous app stays up while the next one loads: when it arrives the
-                // pictures cross-fade; when there is nothing, the shelf fades out then (showShelf).
+                // rows change places; when there is nothing, the shelf fades out then (showShelf).
                 pendingShelf = pkg
                 shelfLoading = null
-                main.removeCallbacks(shelfAdvance)
                 // Wait for focus to settle so sliding along the dock does not flicker.
                 main.postDelayed(shelfShow, 300)
             }
@@ -1688,12 +1808,25 @@ class HomeActivity : Activity(), TileAdapter.Listener {
         HomeGuardService.onHomeResumed()
         restartIdle()
         applyBackground()
+        grain.visibility = if (prefs.grain) View.VISIBLE else View.GONE
+        grain.running = prefs.grain
+        live.speed = prefs.liveSpeed
+        if (prefs.liveWall) live.start() else live.stop()
+        // The glass over a film: how often the dock's is baked, and the film's colours in the name pill's.
+        slabMs = 1000L / prefs.glassFps
+        slab.seeThrough = false
+        slabFails = 0
+        Frost.tint = prefs.frostTint
+        frostIdle = 0
+        main.postDelayed(frostTick, FROST_MS)
         updateNetworkIcon()
         checkCustomTiles()
         main.removeCallbacks(ticker)
         ticker.run()
         control.refresh()
-        if (shelfShown && !control.isOpen) resumeShelfRotation()
+        // What was just watched may have changed the row: asked again, and left alone if it is the same.
+        shelfStale = shelfShown
+        if (shelfShown && !control.isOpen) shelfPkg?.let { pendingShelf = it; main.postDelayed(shelfShow, 300) }
         homePlayer.lyricsEnabled = prefs.lyrics
         lyricsView.lookup = prefs.lyrics && prefs.nowPlaying && prefs.homePlayer
         lyricsView.align = prefs.lyricsAlign
@@ -1708,11 +1841,15 @@ class HomeActivity : Activity(), TileAdapter.Listener {
     override fun onPause() {
         // Leaving for another app (or standby) ends the intro rather than leaving it half played.
         intro?.finish()
+        live.stop()
+        main.removeCallbacks(frostTick)
+        grain.running = false
         resumed = false
+        slabSync()
         prefs.homeInFront = false
         main.removeCallbacks(idleFrame)
         main.removeCallbacks(ticker)
-        main.removeCallbacks(shelfAdvance)
+        main.removeCallbacks(shelfShow)
         KeyCapture.home = null
         if (lyricsOn) setLyricsShown(false, animate = false)
         homePlayer.stop()
@@ -1739,6 +1876,8 @@ class HomeActivity : Activity(), TileAdapter.Listener {
         if (on) { lyricsView.show(); lyricsView.update(homePlayer.now) } else lyricsView.hide()
         // The Top Shelf gives way to the lyrics, and comes back for the focused tile once they go.
         if (on) hideShelf() else shelfFor(focusedPos)
+        // Under the lyrics the dock keeps the shaded glass baked over the still wallpaper, as it always had.
+        slabSync()
         lyricsLayout(animate)
     }
 
@@ -1822,30 +1961,6 @@ class HomeActivity : Activity(), TileAdapter.Listener {
 }
 
 /**
- * Darkens the shelf picture where text and the dock sit: along the bottom, to
- * the left behind the title, and a little at the top behind the corner buttons.
- */
-class ShelfScrim : Drawable() {
-    private val p = Paint()
-
-    override fun draw(c: Canvas) {
-        val w = bounds.width().toFloat()
-        val h = bounds.height().toFloat()
-        p.shader = LinearGradient(0f, h * 0.3f, 0f, h, Color.TRANSPARENT, Color.argb(215, 0, 0, 0), Shader.TileMode.CLAMP)
-        c.drawRect(0f, 0f, w, h, p)
-        p.shader = LinearGradient(0f, 0f, w * 0.62f, 0f, Color.argb(150, 0, 0, 0), Color.TRANSPARENT, Shader.TileMode.CLAMP)
-        c.drawRect(0f, 0f, w, h, p)
-        p.shader = LinearGradient(0f, 0f, 0f, h * 0.2f, Color.argb(90, 0, 0, 0), Color.TRANSPARENT, Shader.TileMode.CLAMP)
-        c.drawRect(0f, 0f, w, h, p)
-    }
-
-    override fun setAlpha(alpha: Int) {}
-    override fun setColorFilter(cf: ColorFilter?) {}
-    @Deprecated("Deprecated in Java")
-    override fun getOpacity() = PixelFormat.TRANSLUCENT
-}
-
-/**
  * [to] fading in over [from] as [progress] goes from 0 to 1, each centre-cropped to the bounds.
  * Drawn over rather than cross-faded: two opaque pictures never dip darker half-way, and a
  * picture fading in over another (the shelf) blends the same way, so the dock's glass, the
@@ -1858,6 +1973,8 @@ class FadeDrawable(var from: Bitmap?, private val to: Bitmap) : Drawable() {
     var settled = false
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
     private val m = android.graphics.Matrix()
+    /** The whole drawable's alpha ([ImageView.setImageAlpha]): the dock's still glass gives way to clear glass over a film. */
+    private var all = 255
 
     override fun draw(c: Canvas) {
         val p = if (settled) 1f else progress
@@ -1871,11 +1988,11 @@ class FadeDrawable(var from: Bitmap?, private val to: Bitmap) : Drawable() {
         val s = maxOf(r.width() / b.width.toFloat(), r.height() / b.height.toFloat())
         m.setScale(s, s)
         m.postTranslate(r.left + (r.width() - b.width * s) / 2, r.top + (r.height() - b.height * s) / 2)
-        paint.alpha = alpha
+        paint.alpha = alpha * all / 255
         c.drawBitmap(b, m, paint)
     }
 
-    override fun setAlpha(alpha: Int) {}
+    override fun setAlpha(alpha: Int) { if (all != alpha) { all = alpha; invalidateSelf() } }
     override fun setColorFilter(cf: ColorFilter?) {}
     @Deprecated("Deprecated in Java")
     override fun getOpacity() = PixelFormat.TRANSLUCENT

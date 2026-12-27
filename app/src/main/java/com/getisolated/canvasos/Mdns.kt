@@ -29,13 +29,22 @@ object Mdns {
     private val GROUP: InetAddress = InetAddress.getByAddress(byteArrayOf(224.toByte(), 0, 0, 251.toByte()))
     private const val TTL = 120L
 
-    private class Run(val socket: MulticastSocket, val self: MdnsPacket.Self, val lock: WifiManager.MulticastLock?) {
+    /** A service announced beside the phone page: the Apple TV Remote bridge ([AppleRemote]). */
+    class Service(val type: String, val instance: String, val port: Int, val txt: List<String>)
+
+    private class Run(val socket: MulticastSocket, val selves: List<MdnsPacket.Self>, val key: String, val lock: WifiManager.MulticastLock?) {
+        val self get() = selves.first()
         @Volatile var lastMulticast = 0L
     }
 
     @Volatile private var run: Run? = null
-    /** Set by [start], cleared by [stop]: whether [restart] should bring it back. */
-    @Volatile private var wanted = false
+    /** Set by [start], cleared by [stop]: whether the phone page wants its name answered. */
+    @Volatile private var page = false
+    /** Set by [serve]. */
+    @Volatile private var extra: Service? = null
+    @Volatile private var app: Context? = null
+    /** Whether [restart] should bring it back. */
+    private val wanted get() = page || extra != null
 
     /** Whether it is answering now, so the screens show [HOST] only when it resolves. */
     val isRunning: Boolean get() = run?.socket?.isClosed == false
@@ -43,20 +52,26 @@ object Mdns {
     /** Starts answering for the current LAN address; nothing to do when it already does. Blocking (binds a socket). */
     @Synchronized
     fun start(ctx: Context) {
-        wanted = true
-        val app = ctx.applicationContext
-        val ip = Net.lanAddress(app)
-        if (run?.let { !it.socket.isClosed && it.self.ip.contentEquals(addr(ip)) } == true) return
-        close(goodbye = true)
-        if (ip == null) return
-        open(app, ip)
+        page = true
+        apply(ctx)
     }
 
-    /** Stops answering, and tells the network the name is gone. */
+    /** Stops answering for the phone page, and tells the network what is gone. */
     @Synchronized
     fun stop() {
-        wanted = false
-        close(goodbye = true)
+        page = false
+        app?.let { apply(it) } ?: close(goodbye = true)
+    }
+
+    /**
+     * Announces [service] too, or nothing more with null. Android's own announcer (NsdManager) is not
+     * used for it: on Fire OS 7 its answers to a browse never reached Apple devices, so the iPhone
+     * could not find the remote, while this responder's did.
+     */
+    @Synchronized
+    fun serve(ctx: Context, service: Service?) {
+        extra = service
+        apply(ctx)
     }
 
     /** After a network change: a fresh socket on the new interface, and a new announcement. */
@@ -64,12 +79,23 @@ object Mdns {
     fun restart(ctx: Context) {
         if (!wanted) return
         close(goodbye = false)
-        start(ctx)
+        apply(ctx)
     }
 
-    private fun addr(ip: String?): ByteArray? = ip?.let { runCatching { InetAddress.getByName(it).address }.getOrNull() }
+    /** Opens, reopens or closes so that what is answered matches [page], [extra] and the LAN address. */
+    private fun apply(ctx: Context) {
+        val c = ctx.applicationContext
+        app = c
+        val ip = if (wanted) Net.lanAddress(c) else null
+        val e = extra
+        val key = "$ip|$page|${e?.type}|${e?.instance}|${e?.port}|${e?.txt}"
+        if (run?.let { !it.socket.isClosed && it.key == key } == true) return
+        close(goodbye = true)
+        if (ip == null) return
+        open(c, ip, key)
+    }
 
-    private fun open(app: Context, ip: String) {
+    private fun open(app: Context, ip: String, key: String) {
         val local = runCatching { InetAddress.getByName(ip) }.getOrNull() ?: return
         var lock: WifiManager.MulticastLock? = null
         try {
@@ -85,12 +111,14 @@ object Mdns {
                 if (nif != null) networkInterface = nif
                 joinGroup(InetSocketAddress(GROUP, PORT), nif)
             }
-            val self = MdnsPacket.Self(HOST, local.address, "canvasOS", PhoneServer.PORT, listOf(TXT))
-            val r = Run(socket, self, lock)
+            val selves = ArrayList<MdnsPacket.Self>()
+            if (page) selves += MdnsPacket.Self(HOST, local.address, "canvasOS", PhoneServer.PORT, listOf(TXT))
+            extra?.let { selves += MdnsPacket.Self(HOST, local.address, it.instance.replace('.', ' '), it.port, it.txt, it.type) }
+            val r = Run(socket, selves, key, lock)
             run = r
             Thread({ read(r) }, "canvasOS-mdns").apply { isDaemon = true }.start()
             Thread({ announce(r) }, "canvasOS-mdns-announce").apply { isDaemon = true }.start()
-            Log.i(TAG, "answering for $HOST at $ip on ${nif?.name}")
+            Log.i(TAG, "answering for $HOST at $ip on ${nif?.name}: ${selves.joinToString { it.service }}")
         } catch (e: Exception) {
             runCatching { lock?.release() }
             Log.w(TAG, "could not open the mDNS socket", e)
@@ -100,9 +128,14 @@ object Mdns {
     private fun close(goodbye: Boolean) {
         val r = run ?: return
         run = null
-        if (goodbye) runCatching { send(r, MdnsPacket.announcement(r.self, ttl = 0), GROUP, PORT) }
-        runCatching { r.socket.close() }
-        runCatching { r.lock?.release() }
+        val end = {
+            if (goodbye) for (s in r.selves) runCatching { send(r, MdnsPacket.announcement(s, ttl = 0), GROUP, PORT) }
+            runCatching { r.socket.close() }
+            runCatching { r.lock?.release() }
+            Unit
+        }
+        // The goodbye is network traffic, and callers may be on the main thread.
+        if (goodbye) Thread(end, "canvasOS-mdns-bye").start() else end()
     }
 
     /** Two unsolicited responses one second apart (RFC 6762 §8.3). */
@@ -110,7 +143,7 @@ object Mdns {
         repeat(2) { i ->
             if (i > 0) Thread.sleep(1000)
             if (r.socket.isClosed) return
-            runCatching { send(r, MdnsPacket.announcement(r.self, TTL), GROUP, PORT) }
+            for (s in r.selves) runCatching { send(r, MdnsPacket.announcement(s, TTL), GROUP, PORT) }
                 .onFailure { Log.w(TAG, "announcement failed", it) }
         }
     }
@@ -140,17 +173,19 @@ object Mdns {
         val q = MdnsPacket.parseQuery(bytes) ?: return
         // A plain DNS client (dig @224.0.0.251 -p 5353) asks from another port: answer it directly (§6.7).
         val legacy = p.port != PORT
-        val reply = MdnsPacket.reply(q, r.self, if (legacy) 10 else TTL, legacy) ?: return
+        val replies = r.selves.mapNotNull { MdnsPacket.reply(q, it, if (legacy) 10 else TTL, legacy) }.distinctBy { it.toList() }
+        if (replies.isEmpty()) return
         val now = System.currentTimeMillis()
-        if (legacy) {
-            send(r, reply, p.address, p.port)
-        } else if (q.questions.all { it.unicast } && now - r.lastMulticast < TTL * 1000 / 4) {
-            // QU and recently multicast (§5.4): the asker alone.
-            send(r, reply, p.address, PORT)
-        } else {
-            send(r, reply, GROUP, PORT)
-            r.lastMulticast = now
+        // QU and recently multicast (§5.4): the asker alone.
+        val direct = q.questions.all { it.unicast } && now - r.lastMulticast < TTL * 1000 / 4
+        for (reply in replies) {
+            when {
+                legacy -> send(r, reply, p.address, p.port)
+                direct -> send(r, reply, p.address, PORT)
+                else -> send(r, reply, GROUP, PORT)
+            }
         }
+        if (!legacy && !direct) r.lastMulticast = now
     }
 
     private fun send(r: Run, bytes: ByteArray, to: InetAddress, port: Int) {
@@ -188,9 +223,9 @@ object MdnsPacket {
     /** One resource record, its data already encoded. */
     class Record(val name: String, val type: Int, val ttl: Long, val flush: Boolean, val data: ByteArray)
 
-    /** What this TV answers for: [host] at [ip], and the service [instance]`._http._tcp.local` on [port]. */
-    class Self(val host: String, val ip: ByteArray, val instance: String, val port: Int, val txt: List<String>) {
-        val service get() = "$instance.$SERVICE"
+    /** What this TV answers for: [host] at [ip], and the service [instance]`.`[type] on [port]. */
+    class Self(val host: String, val ip: ByteArray, val instance: String, val port: Int, val txt: List<String>, val type: String = SERVICE) {
+        val service get() = "$instance.$type"
     }
 
     fun encodeName(name: String): ByteArray {
@@ -313,8 +348,8 @@ object MdnsPacket {
                     TYPE_A, TYPE_ANY -> add(answers, hostA)
                     TYPE_AAAA -> add(answers, nsec(self.host, listOf(TYPE_A), ttl, flush))
                 }
-                same(question.name, SERVICE) && (t == TYPE_PTR || t == TYPE_ANY) -> {
-                    add(answers, ptr(SERVICE, self.service, ttl))
+                same(question.name, self.type) && (t == TYPE_PTR || t == TYPE_ANY) -> {
+                    add(answers, ptr(self.type, self.service, ttl))
                     add(extra, srv); add(extra, txt); add(extra, hostA)
                 }
                 same(question.name, self.service) -> {
@@ -331,7 +366,7 @@ object MdnsPacket {
     /** Everything at once, unsolicited (§8.3); with ttl 0, the goodbye (§10.1). */
     fun announcement(self: Self, ttl: Long): ByteArray = encodeAnswer(0, listOf(
         a(self.host, self.ip, ttl),
-        ptr(SERVICE, self.service, ttl),
+        ptr(self.type, self.service, ttl),
         srv(self.service, self.host, self.port, ttl),
         txt(self.service, self.txt, ttl),
     ))

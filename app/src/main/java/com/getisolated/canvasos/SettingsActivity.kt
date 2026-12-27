@@ -619,7 +619,8 @@ class SettingsActivity : Activity() {
             prefs.shelfMode = Prefs.SHELF_MODES[(Prefs.SHELF_MODES.indexOf(prefs.shelfMode) + 1) % Prefs.SHELF_MODES.size]
         }
         section("Sources")
-        row("Continue Watching", "The row apps (YouTube, Netflix…) publish for Android TV: what you were watching, to resume. " +
+        row("Continue Watching", "The row apps (YouTube, Netflix…) publish for Android TV: what you were watching, to resume; " +
+            "without one, the app's own channel (Stremio's Continue Watching on Fire TV). " +
             "Off, Top Shelf only uses TMDB and web sources, when the Top Shelf mode allows them.",
             { onOff(prefs.watchNext) }) { prefs.watchNext = !prefs.watchNext }
     }

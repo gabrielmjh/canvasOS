@@ -116,6 +116,8 @@ dependencies {
     implementation("androidx.recyclerview:recyclerview:1.4.0")
     implementation("androidx.palette:palette:1.0.0")
     implementation("dev.mobile:dadb:2.0.0")
+    // Local addition: Ed25519 and X25519 for the Apple TV Remote bridge (Android 9 has neither).
+    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
     // Apple TV aerial screensaver.
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     // The page a phone opens from the QR code (wallpapers, uploads).

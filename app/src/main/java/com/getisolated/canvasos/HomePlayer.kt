@@ -271,13 +271,22 @@ class HomePlayer(ctx: Context, private val io: Executor, private val scene: Scen
         private val artist = context.text(11.5f, SUB, weight = 500).apply { marquee(this, art.subPx) }
         val bars = Bars(context)
         val glass = LiveGlass(this, scene.root, capsuleH / 2f) { sample }
+        /** Local addition: the capsule stands on the dock's clear glass ([ClearPill]), as the weather card beside it does. */
+        private val pill = ClearPill(this)
+
+        /** White type on clear glass keeps a soft shadow; dark ink on the lit glass needs none. */
+        private fun shade(on: Boolean) {
+            val r = if (on) context.dp(2.5f).toFloat() else 0f
+            title.setShadowLayer(r, 0f, context.dp(0.5f).toFloat(), Color.argb(120, 0, 0, 0))
+            artist.setShadowLayer(r, 0f, context.dp(0.5f).toFloat(), Color.argb(120, 0, 0, 0))
+        }
 
         init {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             isFocusable = true
             isClickable = true
-            background = glass
+            shade(true)
             outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
             clipToOutline = true
             contentDescription = "Now Playing"
@@ -292,7 +301,8 @@ class HomePlayer(ctx: Context, private val io: Executor, private val scene: Scen
             addView(bars, LayoutParams(context.dp(BARS_DP), context.dp(14)).apply { marginStart = context.dp(12) })
             setOnClickListener { now?.let { onOpen(it.pkg) } }
             setOnFocusChangeListener { _, on ->
-                glass.light(on)
+                pill.lit = on
+                shade(!on)
                 title.setTextColor(if (on) INK else Color.WHITE)
                 artist.setTextColor(if (on) INK_SUB else SUB)
                 bars.ink = on
@@ -303,8 +313,7 @@ class HomePlayer(ctx: Context, private val io: Executor, private val scene: Scen
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
             super.onSizeChanged(w, h, oldw, oldh)
-            // A wider capsule (a longer title) reaches further over the scene: sampled again where it now stands.
-            post { refreshGlass() }
+            pill.size(w, h)
         }
 
         fun bind(n: NowPlaying, old: NowPlaying?, fresh: Boolean) {

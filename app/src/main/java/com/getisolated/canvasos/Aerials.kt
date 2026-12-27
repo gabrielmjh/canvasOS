@@ -69,7 +69,7 @@ interface Saver {
  * row fail to load (no network, Apple unreachable), [onFail] hands over to the photos.
  */
 @androidx.annotation.OptIn(UnstableApi::class)
-class AerialSaver(private val ctx: Context, private val onFail: () -> Unit) : Saver {
+class AerialSaver(private val ctx: Context, private val clips: List<java.io.File>? = null, private val onFail: () -> Unit) : Saver {
     private val main = Handler(Looper.getMainLooper())
     private val surface = SurfaceView(ctx)
     private val clock = ctx.text(64f, weight = 250).apply { shadow() }
@@ -109,7 +109,8 @@ class AerialSaver(private val ctx: Context, private val onFail: () -> Unit) : Sa
 
     override fun start() {
         if (player != null) return
-        films = Aerials.all(ctx).shuffled()
+        // Local addition: the owner's own clips ([Prefs.SAVER_CLIPS]) in place of Apple's catalogue; no captions.
+        films = clips?.map { Aerial(it.name, android.net.Uri.fromFile(it).toString(), emptyList()) }?.shuffled() ?: Aerials.all(ctx).shuffled()
         val http = DefaultHttpDataSource.Factory().setConnectTimeoutMs(5_000).setReadTimeoutMs(8_000)
         // ExoPlayer's default video buffer is sized for phones; 24 MB is 10–13 s of film.
         val load = DefaultLoadControl.Builder()
@@ -119,7 +120,7 @@ class AerialSaver(private val ctx: Context, private val onFail: () -> Unit) : Sa
             .build()
         val p = ExoPlayer.Builder(ctx)
             .setLoadControl(load)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(http).setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(1)))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(ctx, http)).setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(1)))
             .build()
         p.volume = 0f
         p.repeatMode = Player.REPEAT_MODE_ALL
@@ -168,8 +169,22 @@ class SaverHost(ctx: Context) : FrameLayout(ctx) {
         addView(saver.view, LayoutParams(-1, -1))
     }
 
-    private fun choose(): Saver =
-        if (Prefs(context).saverMode == Prefs.SAVER_AERIAL) AerialSaver(context) { post { usePhotos() } } else photos()
+    private fun choose(): Saver {
+        val mode = Prefs(context).saverMode
+        // Local addition: the owner's clips, from the app's "saver" folder (the live wallpaper's films when it is empty).
+        val clips = if (mode == Prefs.SAVER_CLIPS) ownClips() else emptyList()
+        return when {
+            clips.isNotEmpty() -> AerialSaver(context, clips) { post { usePhotos() } }
+            mode == Prefs.SAVER_AERIAL -> AerialSaver(context) { post { usePhotos() } }
+            else -> photos()
+        }
+    }
+
+    private fun ownClips(): List<java.io.File> {
+        fun films(dir: String) = context.getExternalFilesDir(dir)
+            ?.listFiles { f -> f.isFile && listOf(".mp4", ".mov", ".m4v").any { f.name.endsWith(it, true) } }?.toList().orEmpty()
+        return films("saver").ifEmpty { films("live") }
+    }
 
     private fun photos() = PhotoFrameView(context).let { v ->
         object : Saver {

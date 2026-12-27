@@ -93,6 +93,22 @@ class ShelfFeedsTest {
         assertEquals("Ma liste", ShelfFeeds.watchNextLabel(listOf(TvRow("A", watchNextType = 3), TvRow("B", watchNextType = 0, browsable = false))))
     }
 
+    @Test fun previewPrefersTheContinueWatchingChannel() {
+        val channels = listOf(ShelfFeeds.TvChannel(7, "Library - Movies"), ShelfFeeds.TvChannel(9, "Continue Watching"), ShelfFeeds.TvChannel(3, "Live"))
+        val rows = listOf(
+            TvRow("Library", poster = "https://a/l.jpg", id = 1, channelId = 7),
+            TvRow("Second", poster = "https://a/o.jpg", id = 4, channelId = 9),
+            TvRow("Removed", poster = "https://a/r.jpg", id = 3, channelId = 9, browsable = false),
+            TvRow("First", poster = "https://a/n.jpg", id = 2, channelId = 9),
+            TvRow("Heavy", poster = "https://a/h.jpg", id = 9, channelId = 9, weight = 5),
+        )
+        val (name, items) = ShelfFeeds.preview(channels, rows)!!
+        assertEquals("Continue Watching", name)
+        assertEquals(listOf("Heavy", "First", "Second"), items.map { it.title })
+        assertEquals("the first channel with programs otherwise", "Library - Movies", ShelfFeeds.preview(channels, rows.take(1))!!.first)
+        assertNull(ShelfFeeds.preview(channels, emptyList()))
+    }
+
     @Test fun metaFallsBackToDescriptionThenType() {
         assertEquals("Une famille part en vacances.",
             ShelfFeeds.meta(TvRow("X", description = "  Une famille part\n\t en vacances. "), watchNext = false))

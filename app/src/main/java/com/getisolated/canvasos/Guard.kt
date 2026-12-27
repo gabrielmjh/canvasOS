@@ -450,6 +450,63 @@ class ConfigReceiver : BroadcastReceiver() {
         i.getStringExtra("shelf")?.takeIf { it in Prefs.SHELF_MODES }?.let { prefs.shelfMode = it }
         // The Unsplash key for the wallpaper source; an empty string removes it. Never echoed back.
         i.getStringExtra("unsplash_key")?.let { prefs.unsplashKey = it; Wallpapers(c, Wallpapers.UNSPLASH).forgetList() }
+        // Local additions: the "custom" background's picture links (one per line), set from adb
+        // because the phone page that normally sets them is off; and the navigation sounds.
+        i.getStringExtra("custom_urls")?.let { links ->
+            prefs.customWallUrls = links
+            prefs.background = Wallpapers.CUSTOM
+            Wallpapers.trimExcept(c, Wallpapers.CUSTOM)
+            // A new list replaces the old pictures rather than joining them.
+            val custom = Wallpapers(c, Wallpapers.CUSTOM)
+            custom.files().forEach { custom.delete(it.name) }
+            custom.forgetList()
+            Thread { runCatching { custom.refresh(force = true) } }.start()
+        }
+        // Hide apps from Home or show them again: comma-separated package names.
+        fun packages(key: String) = i.getStringExtra(key).orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        val hide = packages("hide")
+        val show = packages("show")
+        if (hide.isNotEmpty() || show.isNotEmpty()) {
+            prefs.hidden = prefs.hidden + hide - show
+            (hide + show).forEach { AppRepo.notifyChanged(c, it) }
+        }
+        // Local addition: the Home order, first six in the dock: comma-separated package names; the rest follow as they were.
+        packages("order").takeIf { it.isNotEmpty() }?.let { first ->
+            prefs.order = first + prefs.order.filter { it !in first }
+            AppRepo.notifyChanged(c, null)
+        }
+        // Local additions: the looping film and the film grain behind Home; Home applies them when it next comes to the front.
+        if (i.hasExtra("live_wall")) prefs.liveWall = i.getBooleanExtra("live_wall", true)
+        if (i.hasExtra("grain")) prefs.grain = i.getBooleanExtra("grain", true)
+        if (i.hasExtra("weather_card")) prefs.weatherCard = i.getBooleanExtra("weather_card", true)
+        // Local addition: the iPhone's Apple TV Remote ([AppleRemote]). The token is taken, never echoed.
+        i.getStringExtra("remote_key_token")?.takeIf { it.length in 32..128 && it.all { ch -> ch.isLetterOrDigit() } }?.let { prefs.remoteKeyToken = it }
+        i.getStringExtra("apple_remote_name")?.let { prefs.appleRemoteName = it; AppleRemote.stop() }
+        if (i.hasExtra("apple_remote")) { prefs.appleRemote = i.getBooleanExtra("apple_remote", true); if (!prefs.appleRemote) AppleRemote.stop() }
+        if (i.getBooleanExtra("apple_remote_forget", false)) AppleRemote.forget(c)
+        // One paired device alone, by the name it paired under.
+        i.getStringExtra("apple_remote_unpair")?.takeIf { it.isNotBlank() }?.let { AppleRemote.forget(c, it) }
+        if (i.hasExtra("apple_remote_swipe")) prefs.appleRemoteSwipe = i.getFloatExtra("apple_remote_swipe", 0.2f)
+        if (i.hasExtra("receiver_volume")) prefs.receiverVolume = i.getBooleanExtra("receiver_volume", false)
+        i.getStringExtra("receiver_host")?.let { prefs.receiverHost = it.trim() }
+        i.getStringExtra("saver_mode")?.takeIf { it in setOf(Prefs.SAVER_PHOTOS, Prefs.SAVER_AERIAL, Prefs.SAVER_CLIPS) }?.let { prefs.saverMode = it }
+        // One press of the receiver's volume, to try the link: up, down or mute.
+        i.getStringExtra("receiver_key")?.let { k ->
+            val code = when (k) { "up" -> android.view.KeyEvent.KEYCODE_VOLUME_UP; "down" -> android.view.KeyEvent.KEYCODE_VOLUME_DOWN; "mute" -> android.view.KeyEvent.KEYCODE_VOLUME_MUTE; else -> 0 }
+            Thread { Log.i("canvasOSReceiver", "receiver $k: ${Receiver.volume(c.applicationContext, code)}") }.start()
+        }
+        if (i.hasExtra("saver_idle_min")) prefs.saverIdleMin = i.getIntExtra("saver_idle_min", 0)
+        // For starting the key helper from a computer: the token file is put in place and the command returned.
+        val helperCommand = if (i.getBooleanExtra("key_helper_prepare", false)) AppleRemote.helperCommand(c) else null
+        AppleRemote.start(c)
+        if (i.hasExtra("live_speed")) prefs.liveSpeed = i.getFloatExtra("live_speed", 0.75f)
+        // Local additions: how often the dock's glass follows a film, and the name pill's tint ("AARRGGBB" in hex).
+        if (i.hasExtra("glass_fps")) prefs.glassFps = i.getIntExtra("glass_fps", 24)
+        i.getStringExtra("frost_tint")?.toLongOrNull(16)?.let { prefs.frostTint = it.toInt() }
+        if (i.hasExtra("ui_sounds")) {
+            prefs.uiSounds = i.getBooleanExtra("ui_sounds", true)
+            UiSounds.setEnabled(prefs.uiSounds)
+        }
         if (i.hasExtra("phone_server")) {
             prefs.phoneServer = i.getBooleanExtra("phone_server", true)
             // KeeperService applies it; Android 12 may refuse to start a foreground service from here.
@@ -496,6 +553,10 @@ class ConfigReceiver : BroadcastReceiver() {
         // The Top Shelf's "Continuer à regarder" source (Watch Next rows apps publish for Android TV).
         if (i.hasExtra("watch_next")) prefs.watchNext = i.getBooleanExtra("watch_next", true)
         resultData += " watch_next=${prefs.watchNext}"
+        resultData += " apple_remote=${prefs.appleRemote} apple_remote_name=\"${prefs.appleRemoteName}\" apple_remote_running=${AppleRemote.isRunning} apple_remote_paired=${AppleRemote.paired} apple_remote_swipe=${prefs.appleRemoteSwipe} receiver_volume=${prefs.receiverVolume} receiver_host=\"${prefs.receiverHost}\" saver_mode=${prefs.saverMode} saver_idle_min=${prefs.saverIdleMin} key_helper=${AppleRemote.helper}"
+        if (helperCommand != null) resultData += " key_helper_cmd=\"$helperCommand\""
+        // Local addition: what TvProvider holds for each app, to `logcat -s Shelf`.
+        if (i.getBooleanExtra("shelf_probe", false)) Thread { Shelf.probe(c.applicationContext) }.start()
         i.getStringExtra("player_style")?.takeIf { it == Prefs.PLAYER_ONE || it == Prefs.PLAYER_TWO }?.let { prefs.playerStyle = it }; resultData += " player_style=${prefs.playerStyle}"
         // Must stay last: a weather_city is looked up over the network, so this may call goAsync(),
         // after which resultData can only be set through the pending result (Weather.config does).

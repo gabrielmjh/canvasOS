@@ -190,7 +190,9 @@ class Wallpapers(private val ctx: Context, private val source: String = BING) {
         val caption = CAPTIONS.entries.firstOrNull { host.endsWith(it.key) }?.value ?: host
         val first = runCatching { fetch(link) }.getOrNull() ?: return emptyList()
         if (first.second?.startsWith("image/") == true || looksLikeImage(first.first)) {
-            return List(PER_LINK) { item(link, caption) }
+            // Local change: a link to one fixed picture file is listed once, not PER_LINK times.
+            val fixed = runCatching { URL(link).path.lowercase() }.getOrDefault("").let { p -> listOf(".jpg", ".jpeg", ".png", ".webp").any { p.endsWith(it) } }
+            return List(if (fixed) 1 else PER_LINK) { item(link, caption) }
         }
         val text = first.first.decodeToString().replace("\\/", "/")
         return WallFeeds.IMAGE_URL.findAll(text).map { it.value }.distinct().take(PER_DAY * 4).map { u ->

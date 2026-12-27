@@ -15,20 +15,35 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import java.util.concurrent.Executors
 
-/** One app on the grid: a rounded 16:9 tile with the name under it when focused. */
+/** Local addition: whether a tile's name sits on a pill of glass ([Frost]) or is bare text. The owner found the pill heavy. */
+const val NAME_PILL = false
+
+/** One app on the grid: a rounded 16:9 tile, its name on a small pill of the dock's glass under it once focus rests on it. */
 class TileCell(ctx: Context, val tileW: Int, val tileH: Int) : FrameLayout(ctx) {
     val card = FrameLayout(ctx)
     val image = ImageView(ctx).apply {
         scaleType = ImageView.ScaleType.CENTER_CROP
         setBackgroundColor(PLACEHOLDER)
     }
-    val label: TextView = ctx.text(15f, bold = true).apply {
+    val label: TextView = ctx.text(if (NAME_PILL) 12.5f else 14f, Color.WHITE, weight = 600).apply {
         gravity = Gravity.CENTER
         maxLines = 1
         alpha = 0f
+        // Not drawn at all while hidden: its glass has nothing to follow.
+        visibility = INVISIBLE
         ellipsize = android.text.TextUtils.TruncateAt.END
-        setShadowLayer(dp(6).toFloat(), 0f, dp(1).toFloat(), Color.argb(140, 0, 0, 0))
+        setPadding(dp(11), dp(4), dp(11), dp(4.5f))
+        if (NAME_PILL) {
+            setShadowLayer(dp(3).toFloat(), 0f, dp(0.5f).toFloat(), Color.argb(90, 0, 0, 0))
+            background = Frost(this, dp(20).toFloat())
+        } else {
+            // Bare, as tvOS has it: the shadow alone keeps the name readable over bright sand and sky.
+            setShadowLayer(dp(7).toFloat(), 0f, dp(1).toFloat(), Color.argb(170, 0, 0, 0))
+        }
     }
+    private val labelTween = Tween()
+    /** The name comes a moment after focus settles, so it does not flicker along a row being crossed. */
+    private val labelIn = Runnable { fadeLabel(1f, 220) }
     /** The entry last bound here; a tile that finishes loading for an earlier one is not shown. */
     var entry: AppEntry? = null
     private var jiggle: ObjectAnimator? = null
@@ -52,12 +67,22 @@ class TileCell(ctx: Context, val tileW: Int, val tileH: Int) : FrameLayout(ctx) 
         isClickable = true
         isLongClickable = true
         card.addView(image, LayoutParams(tileW, tileH))
-        card.addView(sheen, LayoutParams(tileW, tileH))
+        // Local fix: the highlight's gradient reaches 0.62 x the tile's width, further than a tile-sized
+        // view, so its edge showed as a hard band across the tile. Give it room to fade out.
+        card.addView(sheen, LayoutParams((tileW * 1.3f).toInt(), (tileW * 1.3f).toInt(), Gravity.CENTER))
         card.clipRounded(dp(11).toFloat())
         addView(card, LayoutParams(tileW, tileH))
-        // The name hangs below the tile without taking layout space, so rows keep an exact pitch.
-        addView(label, LayoutParams(tileW + dp(30), LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
-        label.translationY = tileH + dp(17).toFloat()
+        // The name hangs below the tile without taking layout space, so rows keep an exact pitch: under
+        // the dock's slab (15 dp around its tiles) for a dock tile, between two rows elsewhere.
+        addView(label, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        label.translationY = tileH + dp(19).toFloat()
+    }
+
+    private fun fadeLabel(to: Float, ms: Long) {
+        val from = label.alpha
+        if (from == to) return
+        label.visibility = VISIBLE
+        labelTween.start(ms, Motion.ease, end = { if (to == 0f) label.visibility = INVISIBLE }) { p -> label.alpha = lerp(from, to, p) }
     }
 
     /**
@@ -80,8 +105,8 @@ class TileCell(ctx: Context, val tileW: Int, val tileH: Int) : FrameLayout(ctx) 
         // hidden under an opaque tile, plain to see behind a folder's see-through mosaic, so none there.
         val z1 = if (f && entry?.folder == null) dp(4).toFloat() else 0f
         val z0 = card.translationZ
-        val l0 = label.alpha
-        val l1 = if (f && showLabel) 1f else 0f
+        removeCallbacks(labelIn)
+        if (f && showLabel) postDelayed(labelIn, LABEL_DELAY_MS) else fadeLabel(0f, 140)
         val g0 = sheen.alpha
         val g1 = if (f && tvos) 1f else 0f
         if (f && tvos) {
@@ -100,7 +125,6 @@ class TileCell(ctx: Context, val tileW: Int, val tileH: Int) : FrameLayout(ctx) 
             card.rotationX = lerp(rx0, 0f, e)
             card.rotationY = lerp(ry0, 0f, e)
             card.translationZ = lerp(z0, z1, e)
-            label.alpha = lerp(l0, l1, e)
             sheen.alpha = lerp(g0, g1, e)
             if (f) { sheen.translationX = lerp(gx0, 0f, e); sheen.translationY = lerp(gy0, -tileH * 0.25f, e) }
         }
@@ -110,6 +134,7 @@ class TileCell(ctx: Context, val tileW: Int, val tileH: Int) : FrameLayout(ctx) 
         /** What an app's tile shows until its picture is drawn. A folder's cell has none: its tile is transparent. */
         val PLACEHOLDER = Color.argb(60, 255, 255, 255)
         const val FOCUS_SCALE = 1.12f
+        private const val LABEL_DELAY_MS = 320L
     }
 
     fun setJiggle(on: Boolean) {
@@ -146,7 +171,7 @@ class TileAdapter(
         private set
     var movingPkg: String? = null
 
-    /** Tiles in the dock (the first row) hide their name, which would sit on the glass edge. */
+    /** How many tiles the dock (the first row) holds. Their name shows too, on its pill just under the dock's slab. */
     var dockCount = 0
 
     /** Tilt-in and gliding highlight on focus ([Prefs.focusTvos]); otherwise only the zoom. */
@@ -189,7 +214,7 @@ class TileAdapter(
         val vh = VH(cell)
         cell.setOnFocusChangeListener { _, f ->
             val p = vh.bindingAdapterPosition
-            cell.setFocusedLook(f, lastDx, lastDy, showLabel = p >= dockCount, tvos = tvosFocus)
+            cell.setFocusedLook(f, lastDx, lastDy, showLabel = true, tvos = tvosFocus)
             if (f && p != RecyclerView.NO_POSITION) listener.onTileFocused(p, cell)
         }
         cell.setOnClickListener {
