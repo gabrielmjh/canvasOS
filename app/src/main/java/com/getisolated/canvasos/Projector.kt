@@ -17,8 +17,18 @@ object Projector {
     private const val TAG = "canvasOSIr"
     private const val CARRIER = 38_000
 
+    /**
+     * Fire OS's IR HAL reads ConsumerIrManager patterns in units of 10 µs, not the documented
+     * microseconds: Amazon's own Equipment Control sends an NEC leader as 901/452. A pattern in
+     * microseconds comes out ten times too long and the LED never flashes, so divide by 10 there.
+     */
+    private val HAL_UNIT_US = if (android.os.Build.MANUFACTURER.equals("Amazon", ignoreCase = true)) 10 else 1
+
+    /** The NEC frame for [code], in the HAL's time unit (on, off, on, …), or null if [code] does not parse. */
+    fun pattern(code: String): IntArray? = frameUs(code)?.let { f -> IntArray(f.size) { f[it] / HAL_UNIT_US } }
+
     /** The NEC frame for [code], in microseconds (on, off, on, …), or null if [code] does not parse. */
-    fun pattern(code: String): IntArray? {
+    private fun frameUs(code: String): IntArray? {
         val parts = code.trim().split(':')
         if (parts.size != 2) return null
         val addr = parts[0].toIntOrNull(16)?.takeIf { it in 0..0xFFFF } ?: return null
