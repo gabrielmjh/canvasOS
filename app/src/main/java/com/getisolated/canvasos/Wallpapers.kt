@@ -134,7 +134,7 @@ class Wallpapers(private val ctx: Context, private val source: String = BING) {
     private fun listBing(items: JSONArray) {
         val uhd = targetWidth(ctx) >= 3840
         for (idx in listOf(0, 7)) {
-            val json = get("https://www.bing.com/HPImageArchive.aspx?format=js&idx=$idx&n=8&mkt=fr-FR").decodeToString()
+            val json = get("https://www.bing.com/HPImageArchive.aspx?format=js&idx=$idx&n=8&mkt=en-US").decodeToString()
             val imgs = JSONObject(json).getJSONArray("images")
             for (i in 0 until imgs.length()) {
                 val o = imgs.getJSONObject(i)
@@ -495,10 +495,10 @@ class Wallpapers(private val ctx: Context, private val source: String = BING) {
         }
 
         /** Hosts to the captions the photo frame shows under their pictures (API feeds write their own). */
-        private val CAPTIONS = mapOf("360.cn" to "Fonds d'écran 360", "wallhaven.cc" to "Wallhaven", "alcy.cc" to "alcy.cc",
-            "clevelandart.org" to "Cleveland Museum of Art · Domaine public", "picsum.photos" to "Lorem Picsum · Unsplash",
+        private val CAPTIONS = mapOf("360.cn" to "360 Wallpapers", "wallhaven.cc" to "Wallhaven", "alcy.cc" to "alcy.cc",
+            "clevelandart.org" to "Cleveland Museum of Art · Public Domain", "picsum.photos" to "Lorem Picsum · Unsplash",
             "wikimedia.org" to "Wikimedia Commons", "apod.nasa.gov" to "NASA APOD", "api.nasa.gov" to "NASA APOD",
-            "metmuseum.org" to "The Met · Domaine public", "artic.edu" to "Art Institute of Chicago · Domaine public",
+            "metmuseum.org" to "The Met · Public Domain", "artic.edu" to "Art Institute of Chicago · Public Domain",
             "dog.ceo" to "Dog CEO", "thecatapi.com" to "TheCatAPI", "unsplash.com" to "Unsplash")
 
         /** A day's list is read again after this long; an empty one after [RETRY]. */
@@ -521,12 +521,12 @@ class Wallpapers(private val ctx: Context, private val source: String = BING) {
         fun label(source: String) = when (source) {
             UNSPLASH -> "Unsplash"
             ANIME -> "Anime"
-            SCENERY -> "Paysages"
-            FRESH -> "Animaux mignons"
-            ART -> "Chefs-d'œuvre"
-            MINE -> "Mes photos"
-            CUSTOM -> "Lien personnalisé"
-            else -> "Photos du jour"
+            SCENERY -> "Landscapes"
+            FRESH -> "Cute Animals"
+            ART -> "Masterpieces"
+            MINE -> "My Photos"
+            CUSTOM -> "Custom Link"
+            else -> "Daily Photos"
         }
 
         /** Whether Unsplash accepts [key]: true or false, or null when it cannot be reached. Blocking. */
@@ -687,7 +687,7 @@ object WallFeeds {
             val url = raw + (if ('?' in raw) "&" else "?") + "w=$width&fit=max&q=85&fm=jpg"
             val who = o.optJSONObject("user")?.text("name").orEmpty()
             val what = shorten(plain(o.text("description").ifEmpty { o.text("alt_description") }), 80)
-            val caption = listOf(what, if (who.isEmpty()) "" else "Photo de $who", "Unsplash").filter { it.isNotEmpty() }.joinToString(" · ")
+            val caption = listOf(what, if (who.isEmpty()) "" else "Photo by $who", "Unsplash").filter { it.isNotEmpty() }.joinToString(" · ")
             out += UnsplashPic(url, caption, "us-$id", o.optJSONObject("links")?.text("download_location").orEmpty())
         }
         return out
@@ -704,7 +704,7 @@ object WallFeeds {
         val dates = (0L until 7L).map { today.minusDays(it) } + (1L..20L).map { today.minusYears(it) }
         return "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2" +
             "&generator=images&gimlimit=max&prop=imageinfo&iiprop=url%7Csize%7Cmime%7Cextmetadata&iiurlwidth=1920" +
-            "&iiextmetadatalanguage=fr&iiextmetadatafilter=ObjectName%7CImageDescription%7CArtist%7CLicenseShortName" +
+            "&iiextmetadatalanguage=en&iiextmetadatafilter=ObjectName%7CImageDescription%7CArtist%7CLicenseShortName" +
             "&titles=" + dates.joinToString("%7C") { "Template:Potd/$it" }
     }
 

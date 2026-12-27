@@ -110,7 +110,7 @@ open class AndroidAdapter(protected val ctx: Context) : TvAdapter {
     }
 
     override fun inputSummary(list: List<Input>) =
-        if (list.isEmpty()) "Sources illisibles" else if (list.size == 1) "1 entrée HDMI" else "${list.size} entrées HDMI"
+        if (list.isEmpty()) "Sources Unavailable" else if (list.size == 1) "1 HDMI Input" else "${list.size} HDMI Inputs"
 
     override fun settingsIntent() = Intent(Settings.ACTION_SETTINGS)
 

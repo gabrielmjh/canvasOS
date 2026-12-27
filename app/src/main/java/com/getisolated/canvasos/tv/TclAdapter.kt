@@ -35,7 +35,7 @@ class TclAdapter(ctx: Context) : AndroidAdapter(ctx) {
     }
 
     override fun inputSummary(list: List<Input>) =
-        if (list.firstOrNull()?.uri == URI_PREFIX) "Sélecteur de source TCL" else super.inputSummary(list)
+        if (list.firstOrNull()?.uri == URI_PREFIX) "TCL Source Picker" else super.inputSummary(list)
 
     override fun settingsIntent() =
         if (installed(SETTINGS_PKG)) Intent(Intent.ACTION_MAIN).setComponent(ComponentName(SETTINGS_PKG, "$SETTINGS_PKG.ui.MainActivity"))

@@ -29,7 +29,7 @@ class CoocaaAdapter(ctx: Context) : AndroidAdapter(ctx) {
     }
 
     override fun inputSummary(list: List<Input>) =
-        if (list.firstOrNull()?.uri == URI_PREFIX) "Sélecteur de source Coocaa" else super.inputSummary(list)
+        if (list.firstOrNull()?.uri == URI_PREFIX) "Coocaa Source Picker" else super.inputSummary(list)
 
     /**
      * The launcher package alone isn't enough: an older firmware may lack the picker activity,

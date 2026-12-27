@@ -141,7 +141,7 @@ class AppRepo(private val ctx: Context) {
         var order = prefs.order
         if (order.isEmpty()) order = Prefs.DEFAULT_ORDER
         val rank = order.withIndex().associate { it.value to it.index }
-        val collator = Collator.getInstance(Locale.FRANCE)
+        val collator = Collator.getInstance(Locale.US)
         val folders = prefs.folderList()
         val inFolder = Folders.members(folders)
         val byKey = apps.associateBy { it.pkg }

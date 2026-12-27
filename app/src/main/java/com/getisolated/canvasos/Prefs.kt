@@ -105,6 +105,15 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("adb_ok", false)
         set(v) = sp.edit().putBoolean("adb_ok", v).apply()
 
+    /**
+     * "Later" on the local-debugging sheet. Upstream forgot to remember it, so the sheet came
+     * back on every launch — and on firmware that never shows the authorization window (Amazon's
+     * Fire OS closes the local adb socket instead), it could never be dismissed at all.
+     */
+    var debugPromptDismissed: Boolean
+        get() = sp.getBoolean("debug_prompt_dismissed", false)
+        set(v) = sp.edit().putBoolean("debug_prompt_dismissed", v).apply()
+
     var lastClean: String
         get() = sp.getString("last_clean", "")!!
         set(v) = sp.edit().putString("last_clean", v).apply()

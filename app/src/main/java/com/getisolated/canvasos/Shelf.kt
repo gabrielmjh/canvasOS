@@ -63,8 +63,8 @@ object Shelf {
     private class Web(val name: String, val fetch: () -> List<Item>)
 
     private val web = mapOf(
-        "com.xiaodianshi.tv.yst" to Web("Bilibili · Tendances", ::bilibili),
-        "com.douyu.xl.douyutv" to Web("Douyu · En direct", ::douyu),
+        "com.xiaodianshi.tv.yst" to Web("Bilibili · Trending", ::bilibili),
+        "com.douyu.xl.douyutv" to Web("Douyu · Live", ::douyu),
     )
 
     /** An answer kept until [until] (elapsed-independent wall time); a null content means "nothing here". */
@@ -444,7 +444,7 @@ object Shelf {
             .map { r ->
                 Item(
                     r.optString("rn"),
-                    "${r.optString("nn")} · ${r.optString("c2name")} · popularité ${count(r.optLong("ol"))}",
+                    "${r.optString("nn")} · ${r.optString("c2name")} · popularity ${count(r.optLong("ol"))}",
                     // "/dy4" is the 1280×720 JPEG rendition of the AVIF cover.
                     r.optString("rs16").substringBeforeLast('/') + "/dy4",
                 )
