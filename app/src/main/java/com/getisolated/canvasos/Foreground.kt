@@ -60,15 +60,24 @@ object Foreground {
         }
     }
 
-    /** Types [text] (already [PhoneApi.typeable]) into canvasOS; false when not in front or a character has no key. */
-    fun type(text: String): Boolean {
-        val a = activity ?: return false
-        val events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray()) ?: return false
-        val now = SystemClock.uptimeMillis()
+    /**
+     * Types [text] (already [PhoneApi.typeable]) into canvasOS, one character at a time, and
+     * returns how many characters went in: 0 when canvasOS is not in front. A press refused
+     * halfway stops there, so the caller sends only the rest another way. (Local fix: it used to
+     * answer all or nothing, and the phone page then typed the whole text again through adb,
+     * which doubled what had already gone in: a paste showed up twice.)
+     */
+    fun type(text: String): Int {
+        val a = activity ?: return 0
+        val map = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
         val inject = InjectOrDispatch(a)
-        // getEvents leaves the times at 0; each press gets its own.
-        for (e in events) if (!inject(KeyEvent.changeTimeRepeat(e, now, 0).also { it.source = InputDevice.SOURCE_KEYBOARD })) return false
-        return true
+        for ((i, ch) in text.withIndex()) {
+            val events = map.getEvents(charArrayOf(ch)) ?: return i
+            val now = SystemClock.uptimeMillis()
+            // getEvents leaves the times at 0; each press gets its own.
+            for (e in events) if (!inject(KeyEvent.changeTimeRepeat(e, now, 0).also { it.source = InputDevice.SOURCE_KEYBOARD })) return i
+        }
+        return text.length
     }
 
     private fun key(a: Activity, plan: PhoneApi.Direct.Key): Boolean {

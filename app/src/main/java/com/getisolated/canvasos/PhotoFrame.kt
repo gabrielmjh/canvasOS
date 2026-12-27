@@ -154,7 +154,7 @@ class PhotoFrameView(ctx: Context) : FrameLayout(ctx) {
 
 /**
  * Opened from the Control Center, or by the home screen ahead of Xiaomi's own screensaver: the
- * screensaver chosen in settings until any key but left / right is pressed. The screen is kept on
+ * screensaver chosen in settings until any key but left / right is pressed. On Xiaomi the screen is kept on
  * for four hours, after which the TV's own standby rules apply again.
  */
 class FrameActivity : Activity() {
@@ -164,8 +164,13 @@ class FrameActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        main.postDelayed(releaseScreen, 4 * 3_600_000L)
+        // Only Xiaomi needs the screen held, so its own ad screensaver does not follow. Local change:
+        // elsewhere the TV's idle rules run as usual, so it still dims and goes to sleep (and the
+        // projector off, [Projector]) while the frame shows.
+        if (Guard.isXiaomi()) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            main.postDelayed(releaseScreen, 4 * 3_600_000L)
+        }
         frame = SaverHost(this)
         setContentView(frame)
     }

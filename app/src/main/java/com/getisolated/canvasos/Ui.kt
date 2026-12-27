@@ -318,7 +318,7 @@ class Sheet(private val host: FrameLayout) {
     }
 
     /**
-     * A text field prefilled with [initial], then OK and Annuler: [done] gets the text on OK or on the
+     * A text field prefilled with [initial], then OK and Cancel: [done] gets the text on OK or on the
      * keyboard's Done key. The TV's on-screen keyboard does the typing; it opens with the sheet, which
      * then sits high on the screen so the field stays above the keyboard (the home screen does not resize).
      * [inputType] picks the keyboard (a number pad for a PIN); a password variation hides what is typed.
@@ -363,7 +363,7 @@ class Sheet(private val host: FrameLayout) {
         field = f
         col.addView(f, LinearLayout.LayoutParams(ctx.dp(420), ctx.dp(56)).apply { topMargin = ctx.dp(12); bottomMargin = ctx.dp(8) })
         button("OK") { done(f.text.toString()) }
-        button("Annuler") {}
+        button("Cancel") {}
         (scroll.layoutParams as FrameLayout.LayoutParams).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             topMargin = ctx.dp(56 - SCROLL_PAD)

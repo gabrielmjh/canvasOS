@@ -313,6 +313,26 @@ class Prefs(ctx: Context) {
         get() = sp.getString("receiver_host", "") ?: ""
         set(v) = sp.edit().putString("receiver_host", v).apply()
 
+    /** Local addition: send the projector's IR power-off when the TV goes to sleep ([Projector]). */
+    var projectorIrOff: Boolean
+        get() = sp.getBoolean("projector_ir_off", false)
+        set(v) = sp.edit().putBoolean("projector_ir_off", v).apply()
+
+    /** Local addition: the projector's power-off as NEC "address:command" in hex ([Projector.pattern]). */
+    var projectorIrCode: String
+        get() = sp.getString("projector_ir_code", "60:00") ?: "60:00"
+        set(v) = sp.edit().putString("projector_ir_code", v).apply()
+
+    /** Local addition: how many times the power-off is sent (BenQ asks to press it again to confirm). */
+    var projectorIrPresses: Int
+        get() = sp.getInt("projector_ir_presses", 2).coerceIn(1, 5)
+        set(v) = sp.edit().putInt("projector_ir_presses", v.coerceIn(1, 5)).apply()
+
+    /** Local addition: milliseconds between those presses. */
+    var projectorIrGapMs: Int
+        get() = sp.getInt("projector_ir_gap_ms", 1000).coerceIn(100, 5000)
+        set(v) = sp.edit().putInt("projector_ir_gap_ms", v.coerceIn(100, 5000)).apply()
+
     /** Local addition: the secret [KeyHelper] asks of whoever connects to it. Never shown or logged. */
     var remoteKeyToken: String
         get() = sp.getString("remote_key_token", "") ?: ""

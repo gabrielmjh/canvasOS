@@ -496,6 +496,14 @@ class ConfigReceiver : BroadcastReceiver() {
             Thread { Log.i("canvasOSReceiver", "receiver $k: ${Receiver.volume(c.applicationContext, code)}") }.start()
         }
         if (i.hasExtra("saver_idle_min")) prefs.saverIdleMin = i.getIntExtra("saver_idle_min", 0)
+        // Local addition: the projector's IR power-off on sleep ([Projector]); projector_ir_test sends it now.
+        if (i.hasExtra("projector_ir_off")) prefs.projectorIrOff = i.getBooleanExtra("projector_ir_off", false)
+        val irCodeBad = i.getStringExtra("projector_ir_code")?.trim()?.let {
+            if (Projector.pattern(it) != null) { prefs.projectorIrCode = it.uppercase(); false } else true
+        } ?: false
+        if (i.hasExtra("projector_ir_presses")) prefs.projectorIrPresses = i.getIntExtra("projector_ir_presses", 2)
+        if (i.hasExtra("projector_ir_gap_ms")) prefs.projectorIrGapMs = i.getIntExtra("projector_ir_gap_ms", 1000)
+        if (i.getBooleanExtra("projector_ir_test", false)) Projector.powerOff(c, "test")
         // For starting the key helper from a computer: the token file is put in place and the command returned.
         val helperCommand = if (i.getBooleanExtra("key_helper_prepare", false)) AppleRemote.helperCommand(c) else null
         AppleRemote.start(c)
@@ -554,6 +562,7 @@ class ConfigReceiver : BroadcastReceiver() {
         if (i.hasExtra("watch_next")) prefs.watchNext = i.getBooleanExtra("watch_next", true)
         resultData += " watch_next=${prefs.watchNext}"
         resultData += " apple_remote=${prefs.appleRemote} apple_remote_name=\"${prefs.appleRemoteName}\" apple_remote_running=${AppleRemote.isRunning} apple_remote_paired=${AppleRemote.paired} apple_remote_swipe=${prefs.appleRemoteSwipe} receiver_volume=${prefs.receiverVolume} receiver_host=\"${prefs.receiverHost}\" saver_mode=${prefs.saverMode} saver_idle_min=${prefs.saverIdleMin} key_helper=${AppleRemote.helper}"
+        resultData += " projector_ir_off=${prefs.projectorIrOff} projector_ir_code=${if (irCodeBad) "invalid" else prefs.projectorIrCode} projector_ir_presses=${prefs.projectorIrPresses} projector_ir_gap_ms=${prefs.projectorIrGapMs}"
         if (helperCommand != null) resultData += " key_helper_cmd=\"$helperCommand\""
         // Local addition: what TvProvider holds for each app, to `logcat -s Shelf`.
         if (i.getBooleanExtra("shelf_probe", false)) Thread { Shelf.probe(c.applicationContext) }.start()

@@ -31,6 +31,8 @@ class KeeperService : Service() {
 
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
+            // Local addition: a projector that ignores CEC standby is turned off over IR.
+            if (prefs.projectorIrOff) Projector.powerOff(c, "screen off")
             if (prefs.shutdownOnPowerKey && prefs.adbAuthorized) {
                 Cleaner.shutdown(applicationContext)
             } else if (prefs.cleanOnStandby) {

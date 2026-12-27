@@ -139,9 +139,13 @@ class PhoneServer private constructor(private val ctx: Context) : NanoHTTPD(PORT
                 }
                 post && path == "/api/text" -> {
                     val typed = PhoneApi.typeable(form(session)["text"].orEmpty())
-                    val args = PhoneApi.textArgs(typed)
-                        ?: return json(JSONObject().put("ok", false).put("reason", "empty"))
-                    json(remote(args) { Foreground.type(typed) })
+                    PhoneApi.textArgs(typed) ?: return json(JSONObject().put("ok", false).put("reason", "empty"))
+                    // Straight into canvasOS first; only what did not go in (another app in front, or a
+                    // press refused halfway) goes through adb, so nothing is typed twice.
+                    var done = 0
+                    val whole = sendDirect { done = Foreground.type(typed); done == typed.length }
+                    val rest = if (whole) null else PhoneApi.textArgs(typed.substring(done))
+                    json(if (rest == null) JSONObject().put("ok", true).put("via", "direct") else remote(rest) { false })
                 }
                 post && path == "/api/apk/upload" -> installApk(session)
                 post && path == "/api/app/label" -> {

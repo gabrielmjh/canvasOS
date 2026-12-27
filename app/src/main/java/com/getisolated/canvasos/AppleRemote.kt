@@ -276,8 +276,6 @@ object AppleRemote {
         private var repeating: Int? = null
         private var repeat: ScheduledFuture<*>? = null
         private var volume = 0.5
-        /** What the phone's keyboard has typed into the TV's text field so far, as the TV took it. */
-        @Volatile private var text = ""
         private val seen = HashSet<String>()
 
         fun run() {
@@ -452,7 +450,7 @@ object AppleRemote {
                     Typing.join(this)
                     Log.i(TAG, "text input asked for; the TV's keyboard is ${if (Typing.shown) "up" else "down"}")
                     if (Typing.shown) {
-                        reply = mapOf("_tiD" to Typing.field(text))
+                        reply = mapOf("_tiD" to Typing.field(Typing.text))
                         // A field already open when the phone connects: it is also told as news, which is what brings its keyboard up.
                         timer.schedule({ if (Typing.shown) keyboard(true, fresh = false) }, 400, TimeUnit.MILLISECONDS)
                     }
@@ -468,10 +466,10 @@ object AppleRemote {
 
         /** The TV's keyboard came up or went: the phone shows or hides its own. A new field starts empty. */
         fun keyboard(on: Boolean, fresh: Boolean = true) {
-            if (on && fresh) text = ""
+            if (on && fresh) Typing.text = ""
             runCatching {
                 send(8, mapOf("_i" to (if (on) "_tiStarted" else "_tiStopped"), "_x" to 1234, "_t" to 1,
-                    "_c" to (if (on) mapOf("_tiD" to Typing.field(text)) else emptyMap<String, Any?>())))
+                    "_c" to (if (on) mapOf("_tiD" to Typing.field(Typing.text)) else emptyMap<String, Any?>())))
             }.onSuccess { Log.i(TAG, "told the phone: text field ${if (on) "opened" else "closed"}") }
                 .onFailure { Log.w(TAG, "could not tell the phone of the text field: $it") }
         }
@@ -493,12 +491,18 @@ object AppleRemote {
             val insert = at(out?.get("insertionText")) as? String
             val delete = (at(out?.get("deletionCount")) as? Number)?.toInt() ?: 0
             Log.i(TAG, "typed: whole=${whole?.length} insert=${insert?.length} delete=$delete") // sizes only
-            val old = text
-            var t = whole?.let { Typing.typeable(it) } ?: old
-            if (delete > 0) t = t.dropLast(delete.coerceAtMost(t.length))
-            if (insert != null) t += Typing.typeable(insert.replace("\n", ""))
+            val old = Typing.text
+            // Local fix: the whole text, when the phone sends it, is what the field holds; the insertion
+            // and deletion that come with it are already in it. Adding them on top typed a paste, or a
+            // stroke, twice. Without the whole text, the field is edited from what it held.
+            var t = whole?.let { Typing.typeable(it.replace("\n", "")) } ?: run {
+                var x = old
+                if (delete > 0) x = x.dropLast(delete.coerceAtMost(x.length))
+                if (insert != null) x += Typing.typeable(insert.replace("\n", ""))
+                x
+            }
             t = t.take(MAX_TEXT)
-            text = t
+            Typing.text = t
             val keep = old.commonPrefixWith(t).length
             if (t != old) Keys.edit(old.length - keep, t.substring(keep))
             if (insert?.contains('\n') == true) Keys.press(KeyEvent.KEYCODE_ENTER)
@@ -623,6 +627,13 @@ object AppleRemote {
         private val keymap by lazy { android.view.KeyCharacterMap.load(android.view.KeyCharacterMap.VIRTUAL_KEYBOARD) }
         @Volatile var shown = false
             private set
+
+        /**
+         * What the phones' keyboards have typed into the TV's text field so far, as the TV took it.
+         * One for the TV (local fix: it was one per phone connection, so a phone connected twice, as
+         * the Control Center remote and the Remote app can be, edited the field from two histories).
+         */
+        @Volatile var text = ""
 
         /** A phone's remote wants to hear of text fields. The keyboard's state is read first, so its answer is true now. */
         fun join(s: Session) {
